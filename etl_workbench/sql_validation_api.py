@@ -13,7 +13,7 @@ from etl_workbench.auth import VALIDATOR, Actor
 from etl_workbench.database import Db
 from etl_workbench.query_api import Curated, Landed, SnapshotRef, snapshot_data
 from etl_workbench.schemas import Input, Record, RequirementSelection, Timestamp
-from etl_workbench.validation import stage_task, technical_requirements
+from etl_workbench.validation import lock_final_review, stage_task, technical_requirements
 
 router = APIRouter(prefix="/api", tags=["SQL validation"])
 
@@ -129,6 +129,7 @@ def create_check(feature_id: UUID, payload: CheckCreate, db: Db, actor: Actor):
         created_by=actor.id,
         links=[m.SqlValidationRequirement(requirement_id=item) for item in requirements],
     )
+    lock_final_review(db, task.epic_id, invalidate=True)
     db.add(check)
     db.commit()
     return check_view(check)
@@ -157,7 +158,7 @@ def run_check(feature_id: UUID, check_id: UUID, payload: CheckRequest, db: Db, a
     check = db.get(m.SqlValidationCheck, check_id)
     if check is None or check.task_id != task.id:
         raise HTTPException(404, "SQL check not found for this feature.")
-    executor, sql, expected = actor.id, check.sql, check.expected_count
+    executor, sql, expected, epic_id = actor.id, check.sql, check.expected_count, task.epic_id
     try:
         info, columns, rows = snapshot_data(db, feature_id, payload.snapshot)
     except ValueError as exc:
@@ -167,6 +168,7 @@ def run_check(feature_id: UUID, check_id: UUID, payload: CheckRequest, db: Db, a
         outcome, observed, detail = assert_count(snapshot_sql.execute(sql, columns, rows), expected)
     except snapshot_sql.QueryError as exc:
         outcome, observed, detail = m.RunOutcome.BLOCKED, None, str(exc)[:240]
+    lock_final_review(db, epic_id, invalidate=True)
     ref = payload.snapshot
     run = m.SqlValidationRun(
         check_id=check_id,

@@ -1,6 +1,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -18,6 +18,7 @@ from etl_workbench.database import Db, build_engine, database_url, require
 from etl_workbench.delivery_api import router as delivery_router
 from etl_workbench.drafts_api import router as drafts_router
 from etl_workbench.execution_api import router as execution_router
+from etl_workbench.final_review_api import router as final_review_router
 from etl_workbench.git_source import GitUnavailable, configured_git_source
 from etl_workbench.ingestion_api import router as ingestion_router
 from etl_workbench.lakehouse_api import router as lakehouse_router
@@ -30,7 +31,7 @@ from etl_workbench.releases import router as releases_router
 from etl_workbench.schedule_api import router as schedule_router
 from etl_workbench.script_execution_api import router as script_execution_router
 from etl_workbench.sql_validation_api import router as sql_validation_router
-from etl_workbench.validation import stage_task, technical_requirements
+from etl_workbench.validation import lock_final_review, stage_task, technical_requirements
 from etl_workbench.verify_release import VerificationError
 
 public_router = APIRouter(prefix="/api")
@@ -116,7 +117,16 @@ def get_feature(feature_id: UUID, db: Db):
     )
     if feature is None:
         raise HTTPException(404, "Feature not found.")
-    return feature_view(feature)
+    view = feature_view(feature)
+    for task in view.validation_epic.tasks:
+        if task.stage != m.ValidationStage.FINAL_REVIEW or task.status != m.TaskStatus.COMPLETE:
+            continue
+        signed = db.scalar(
+            select(m.FinalReviewSignoff.id).where(m.FinalReviewSignoff.task_id == task.id).limit(1)
+        )
+        if signed is None:
+            task.status = m.TaskStatus.IN_PROGRESS
+    return view
 
 
 @router.patch("/features/{feature_id}/status", response_model=s.WorkflowView, dependencies=[AUTHOR])
@@ -156,7 +166,10 @@ def update_story(story_id: UUID, payload: s.WorkflowUpdate, db: Db):
     dependencies=[AUTHOR],
 )
 def create_subtask(story_id: UUID, payload: s.SubtaskCreate, db: Db):
-    require(db, m.Story, story_id)
+    story = require(db, m.Story, story_id)
+    if payload.kind == m.SubtaskKind.TECHNICAL_REQUIREMENT:
+        task = stage_task(db, story.feature_id, m.ValidationStage.FINAL_REVIEW)
+        lock_final_review(db, task.epic_id, invalidate=True)
     subtask = m.StorySubtask(story_id=story_id, **payload.model_dump())
     db.add(subtask)
     db.commit()
@@ -191,6 +204,11 @@ def update_script_plan(feature_id: UUID, payload: s.PlanUpdate, db: Db):
 )
 def update_validation_task(task_id: UUID, payload: s.TaskUpdate, db: Db):
     task = require(db, m.ValidationTask, task_id)
+    if task.stage == m.ValidationStage.FINAL_REVIEW:
+        if payload.status == m.TaskStatus.COMPLETE:
+            raise HTTPException(409, "Use Final Review sign-off to complete this task.")
+        lock_final_review(db, task.epic_id)
+        db.refresh(task)
     task.status = payload.status
     db.commit()
     return task
@@ -222,6 +240,7 @@ def create_script(feature_id: UUID, payload: s.ScriptCreate, db: Db, actor: Acto
         program=program,
         links=[m.ScriptRequirementLink(requirement_id=item_id) for item_id in requirements],
     )
+    lock_final_review(db, task.epic_id, invalidate=True)
     db.add(script)
     db.commit()
     return script_view(script)
@@ -235,6 +254,7 @@ def create_script(feature_id: UUID, payload: s.ScriptCreate, db: Db, actor: Acto
 )
 def create_finding(feature_id: UUID, payload: s.WorkItemCreate, db: Db):
     task = stage_task(db, feature_id, m.ValidationStage.SCRIPT_FINDINGS)
+    lock_final_review(db, task.epic_id, invalidate=True)
     finding = m.Finding(task_id=task.id, **payload.model_dump())
     db.add(finding)
     db.commit()
@@ -246,6 +266,11 @@ def create_finding(feature_id: UUID, payload: s.WorkItemCreate, db: Db):
 )
 def update_finding(finding_id: UUID, payload: s.TaskUpdate, db: Db):
     finding = require(db, m.Finding, finding_id)
+    task = require(db, m.ValidationTask, finding.task_id)
+    lock_final_review(db, task.epic_id)
+    db.refresh(finding)
+    if finding.status != payload.status:
+        lock_final_review(db, task.epic_id, invalidate=True)
     finding.status = payload.status
     db.commit()
     return finding
@@ -267,7 +292,10 @@ def run_view(run: m.ScriptRun, script_title: str) -> s.RunView:
 )
 def record_script_run(script_id: UUID, payload: s.RunCreate, db: Db):
     script = require(db, m.TestScript, script_id)
-    run = m.ScriptRun(script_id=script_id, **payload.model_dump())
+    if script.program is None:
+        task = require(db, m.ValidationTask, script.task_id)
+        lock_final_review(db, task.epic_id, invalidate=True)
+    run = m.ScriptRun(script_id=script_id, created_at=datetime.now(UTC), **payload.model_dump())
     db.add(run)
     db.commit()
     return run_view(run, script.title)
@@ -309,6 +337,7 @@ def create_app(url: str | None = None, *, serve_web: bool = False) -> FastAPI:
         query_router,
         sql_validation_router,
         script_execution_router,
+        final_review_router,
         ingestion_router,
         schedule_router,
         execution_router,

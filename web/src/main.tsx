@@ -22,6 +22,7 @@ import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { SessionGate, type OperatorSession } from "./auth";
 import { CodeLinkPreview } from "./code-link";
+import { FinalReview } from "./final-review";
 import { WorkForm, type FormSpec } from "./forms";
 import { IngestionWorkbench } from "./ingestion";
 import { LakehouseWorkbench } from "./lakehouse";
@@ -146,6 +147,7 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
   const [lakehouseDataset, setLakehouseDataset] = useState("");
   const [pipelineBatch, setPipelineBatch] = useState("");
   const [releaseRevision, setReleaseRevision] = useState(0);
+  const [reviewRevision, setReviewRevision] = useState(0);
   const [draftDirty, setDraftDirty] = useState(false);
 
   useEffect(() => {
@@ -244,6 +246,7 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
     const item = await api<Feature>("/features/" + id);
     setFeature(item);
     setFeatures((items) => items.map((existing) => existing.id === id ? item : existing));
+    setReviewRevision((value) => value + 1);
   }
 
   function update(path: string, payload: object, method = "PATCH") {
@@ -462,7 +465,7 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
                     <article className="panel validation-task" key={task.id}>
                       <div className="item-heading">
                         <h3>{stages[task.stage]}</h3>
-                        {task.stage !== "script_plan" && (
+                        {task.stage !== "script_plan" && task.stage !== "final_review" && (
                           <StatusSelect states={taskStates} value={task.status} label={stages[task.stage] + " status"} disabled={!validator}
                             update={(status) => update("/validation-tasks/" + task.id + "/status", { status })} />
                         )}
@@ -502,13 +505,14 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
                             <Plus size={15} /> Add Test Script
                           </button>}
                           <SqlValidation key={shown.id} featureId={shown.id} requirements={requirements} validator={validator}
+                            onEvidenceChanged={() => refresh(shown.id)}
                             openRequirement={(id) => { setHighlight(id); setTab("delivery"); }} />
                         </>
                       )}
                       {task.stage === "script_findings" && (
                         <>
                           {shown.findings.map((finding) => (
-                            <div className="subtask item-heading" key={finding.id}>
+                            <div className="subtask item-heading" key={finding.id} id={finding.id} tabIndex={-1}>
                               <div>
                                 <h4>{finding.title}</h4>
                                 {finding.description && <p className="description">{finding.description}</p>}
@@ -521,6 +525,12 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
                             <Plus size={15} /> Add Finding
                           </button>}
                         </>
+                      )}
+                      {task.stage === "final_review" && (
+                        <FinalReview key={shown.id} featureId={shown.id} taskId={task.id} validator={validator}
+                          revision={reviewRevision} syncFeature={() => refresh(shown.id)}
+                          openRequirement={(id) => { setHighlight(id); setTab("delivery"); }}
+                          openFinding={(id) => document.getElementById(id)?.focus()} />
                       )}
                     </article>
                   ))}

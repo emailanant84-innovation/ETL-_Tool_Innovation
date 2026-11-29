@@ -25,11 +25,12 @@ type Evidence = {
 
 const outcomeClass = { passed: "complete", failed: "failed", blocked: "blocked" };
 
-export function SqlValidation({ featureId, requirements, validator, openRequirement }: {
+export function SqlValidation({ featureId, requirements, validator, openRequirement, onEvidenceChanged }: {
   featureId: string;
   requirements: Requirement[];
   validator: boolean;
   openRequirement: (id: string) => void;
+  onEvidenceChanged: () => Promise<void>;
 }) {
   const [checks, setChecks] = useState<Check[]>([]);
   const [evidence, setEvidence] = useState<Evidence[]>([]);
@@ -80,6 +81,7 @@ export function SqlValidation({ featureId, requirements, validator, openRequirem
       setSelectedId(check.id);
       setSnapshot(null);
       setAdding(false);
+      await onEvidenceChanged();
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -94,6 +96,7 @@ export function SqlValidation({ featureId, requirements, validator, openRequirem
     try {
       const result = await api<Evidence>(endpoint + "/" + active.id + "/runs", "POST", { snapshot });
       setEvidence((previous) => [result, ...previous].slice(0, 50));
+      await onEvidenceChanged();
     } catch (failure) {
       setError((failure as Error).message);
     } finally {

@@ -9,6 +9,7 @@ A self-hosted workbench for designing, validating, and operating ETL pipelines. 
 3. Record the plan status and brief completion notes in Script Plan.
 4. Add Python or PySpark test scripts in Script Execution. Each script must link to one or more technical requirements from the same feature. The requirement view shows its associated scripts.
 5. Run approved Git scripts from Script Execution or record outcomes for scripts executed separately. Review the evidence in Run History and track discrepancies under Script Findings.
+6. Open Final Review to confirm requirement coverage, resolve remaining findings, and record validation sign-off.
 
 Operators record workflow updates and script execution evidence in the workbench. A dedicated worker runs queued verification, validation, and pipeline jobs from a trusted host using the same application database.
 
@@ -270,6 +271,14 @@ def validate(source_path):
 
 A PySpark script defines `validate(spark, source_path)`. For a curated output, read the source with `spark.read.json(source_path)` and return a boolean result. Each script runs as one file with imports available in the pinned image.
 
+## Sign off on Final Review
+
+Open **Validation Epic → Final Review** to see each technical requirement with its linked validation and latest recorded outcome. Reviewers can inspect the script or query revision, run details, and snapshot fingerprint where available. For a committed Python or PySpark script, the review uses the worker result.
+
+Sign-off requires at least one technical requirement, linked validation for every technical requirement, a passing latest result for each linked validation, and all Script Findings marked complete. Queued, cancelled, and interrupted requests remain visible in Run History. A recorded worker result enters the review once the worker finishes.
+
+A validator can enter a short note and choose **Sign Off**. The workbench completes Final Review and stores the reviewer, timestamp, note, and the exact evidence reviewed. **Sign-off history** displays the 20 most recent sign-offs and their saved evidence. Adding a requirement or check, recording a new result, or changing a Script Finding moves a signed review back to In Progress. A validator can also choose **Reopen Review**. Earlier sign-offs remain available in history. After migration `0019`, a legacy completion displays a **Previously marked complete** badge and can be signed off with current evidence.
+
 ## Verify the application
 
 ```sh
@@ -285,5 +294,3 @@ npm --prefix web run build
 - `migrations/` contains the Alembic schema history.
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
-
-The next milestone connects recorded validation evidence and findings to Final Review.

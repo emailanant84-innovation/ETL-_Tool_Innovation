@@ -16,6 +16,7 @@ from etl_workbench.git_source import GitSource, GitUnavailable, sha256
 from etl_workbench.pipeline import RUN_WINDOW
 from etl_workbench.release_contract import canonical_rows
 from etl_workbench.schemas import ImageId, ScriptProgramInput
+from etl_workbench.validation import lock_final_review
 from etl_workbench.verify_release import (
     SPARK_ARGS,
     SPARK_ENTRYPOINT,
@@ -138,8 +139,17 @@ def finish(
     outcome: m.RunOutcome | None,
     detail: str,
 ) -> None:
+    epic_id = None
+    if outcome is not None:
+        epic_id = db.scalar(
+            select(m.ValidationTask.epic_id)
+            .join(m.TestScript, m.TestScript.task_id == m.ValidationTask.id)
+            .join(m.ScriptExecution, m.ScriptExecution.script_id == m.TestScript.id)
+            .where(m.ScriptExecution.id == request_id)
+        )
+        lock_final_review(db, epic_id)
     now = datetime.now(UTC)
-    db.execute(
+    changed = db.execute(
         update(m.ScriptExecution)
         .where(
             m.ScriptExecution.id == request_id,
@@ -148,6 +158,8 @@ def finish(
         )
         .values(state=state, outcome=outcome, detail=detail[:240], finished_at=now)
     )
+    if changed.rowcount and epic_id is not None:
+        lock_final_review(db, epic_id, invalidate=True)
     expire_running(db, now)
     db.commit()
 
