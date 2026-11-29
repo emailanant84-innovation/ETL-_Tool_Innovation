@@ -16,11 +16,15 @@ class GitSource:
     def __init__(self, root: Path):
         self.root = root
 
-    def _git(self, *args: str) -> bytes:
+    def _git(
+        self, *args: str, stdin: bytes | None = None, env: dict[str, str] | None = None
+    ) -> bytes:
         try:
             result = subprocess.run(
                 ["git", "-C", str(self.root), "--no-replace-objects", "--literal-pathspecs", *args],
                 capture_output=True,
+                input=stdin,
+                env=env,
                 timeout=5,
                 check=False,
             )
@@ -32,9 +36,13 @@ class GitSource:
             )
         return result.stdout
 
-    def read_blob(self, commit: str, path: str) -> bytes:
+    def require_commit(self, commit: str) -> None:
         if not re.fullmatch(COMMIT_PATTERN, commit):
             raise ValueError("Enter a full Git commit SHA.")
+        if self._git("cat-file", "-t", commit).strip() != b"commit":
+            raise ValueError("The supplied SHA must identify a commit.")
+
+    def entry(self, commit: str, path: str) -> tuple[bytes, str] | None:
         file_path = PurePosixPath(path)
         if (
             file_path.is_absolute()
@@ -45,19 +53,21 @@ class GitSource:
         ):
             raise ValueError("Enter a file path relative to the Git repository root.")
 
-        # Reject tag, tree, symlink and submodule objects.
-        if self._git("cat-file", "-t", commit).strip() != b"commit":
-            raise ValueError("The supplied SHA must identify a commit.")
         entry = self._git("ls-tree", "--full-tree", "-z", commit, "--", path)
+        if not entry:
+            return None
         metadata, _, file_name = entry.removesuffix(b"\0").partition(b"\t")
         fields = metadata.split()
-        if (
-            len(fields) != 3
-            or file_name != path.encode()
-            or fields[0] not in (b"100644", b"100755")
-        ):
+        if len(fields) != 3 or file_name != path.encode():
             raise ValueError("The path must identify a regular file at the supplied commit.")
-        object_id = fields[2].decode("ascii")
+        return fields[0], fields[2].decode("ascii")
+
+    def read_blob(self, commit: str, path: str) -> bytes:
+        self.require_commit(commit)
+        entry = self.entry(commit, path)
+        if entry is None or entry[0] not in (b"100644", b"100755"):
+            raise ValueError("The path must identify a regular file at the supplied commit.")
+        _, object_id = entry
         if int(self._git("cat-file", "-s", object_id)) > MAX_BLOB_BYTES:
             raise ValueError("Git files used for verification must be 1 MiB or smaller.")
         return self._git("cat-file", "blob", object_id)

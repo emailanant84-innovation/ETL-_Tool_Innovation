@@ -280,3 +280,42 @@ pre.code { overflow: auto; padding: 12px; color: #d6ebe7; background: #15292f; b
 .execution-requests { display: grid; gap: 8px; }
 .execution-request .button { margin-top: 8px; }
 .execution-request .muted { margin-top: 4px; }
+
+.draft-editor, .draft-diff {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.draft-select, .draft-form-row {
+  display: flex;
+  gap: 10px;
+  align-items: end;
+}
+.draft-select label, .draft-form-row label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.draft-select select, .draft-form-row select {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--paper);
+}
+.draft-path { overflow-wrap: anywhere; min-width: 0; }
+.draft-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.python-editor {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.python-editor .cm-editor { height: clamp(290px, 46vh, 570px); }
+.python-editor .cm-editor.cm-focused { outline: 2px solid var(--accent); outline-offset: -2px; }
+.python-editor .cm-scroller { font-family: ui-monospace, monospace; font-size: 13px; }
+.draft-diff pre { margin: 0; max-height: 340px; }
+
+@media (max-width: 600px) {
+  .draft-form-row { align-items: stretch; flex-direction: column; }
+}

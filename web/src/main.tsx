@@ -17,7 +17,7 @@ import {
   Plus,
   Workflow,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { SessionGate, type OperatorSession } from "./auth";
 import { CodeLinkPreview } from "./code-link";
@@ -45,10 +45,13 @@ import {
 } from "./model";
 import "./styles.css";
 
+const CodeDrafts = lazy(() => import("./code-drafts"));
+
 const tabs = [
   { id: "delivery", label: "Delivery", icon: ListTree },
   { id: "validation", label: "Validation Epic", icon: ClipboardCheck },
   { id: "runs", label: "Run History", icon: History },
+  { id: "code", label: "Code", icon: Code2 },
   { id: "releases", label: "Releases", icon: PackageCheck },
   { id: "ingestion", label: "Ingestion", icon: FileInput },
   { id: "pipeline", label: "Pipeline", icon: Workflow },
@@ -136,6 +139,17 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
   const [lakehouseDataset, setLakehouseDataset] = useState("");
   const [pipelineBatch, setPipelineBatch] = useState("");
   const [releaseRevision, setReleaseRevision] = useState(0);
+  const [draftDirty, setDraftDirty] = useState(false);
+
+  useEffect(() => {
+    if (!draftDirty) return;
+    function guard(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [draftDirty]);
 
   useEffect(() => {
     let active = true;
@@ -183,12 +197,16 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
   }, [tab, highlight]);
 
   function choose(id: string) {
-    if (id === activeId) return;
+    if (id === activeId || !confirmDraftExit()) return;
     setError("");
     setLoading(true);
     setTab("delivery");
     setHighlight("");
     setActiveId(id);
+  }
+
+  function confirmDraftExit() {
+    return !draftDirty || window.confirm("Discard your unsaved Python changes?");
   }
 
   function openForm(spec: FormSpec) {
@@ -302,7 +320,9 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
         <span>ETL Workbench</span>
         <div className="operator-menu">
           <span title={session.roles.join(", ")}>{session.username}</span>
-          <button className="button secondary" onClick={() => void signOut().catch((failure: Error) => setError(failure.message))}>
+          <button className="button secondary" onClick={() => {
+            if (confirmDraftExit()) void signOut().catch((failure: Error) => setError(failure.message));
+          }}>
             Sign out
           </button>
         </div>
@@ -356,7 +376,10 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
               <nav className="tabbar" aria-label="Feature views">
                 {tabs.map(({ id, label, icon: Icon }) => (
                   <button key={id} aria-current={tab === id ? "page" : undefined}
-                    onClick={() => { setTab(id); setHighlight(""); setLakehouseDataset(""); setPipelineBatch(""); }}>
+                    onClick={() => {
+                      if (id !== tab && !confirmDraftExit()) return;
+                      setTab(id); setHighlight(""); setLakehouseDataset(""); setPipelineBatch("");
+                    }}>
                     <Icon size={16} /> {label}
                   </button>
                 ))}
@@ -485,6 +508,16 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
                     </article>
                   ))}
                 </section>
+              )}
+              {tab === "code" && (
+                <Suspense fallback={<p role="status" className="muted">Loading Python editor…</p>}>
+                  <CodeDrafts key={shown.id} featureId={shown.id} author={author} requirements={requirements}
+                    dirty={draftDirty} onDirty={setDraftDirty} onLink={() => refresh(shown.id)}
+                    startRelease={(commitSha, jobPath) => {
+                      setTab("releases");
+                      openForm({ type: "release", commitSha, jobPath });
+                    }} />
+                </Suspense>
               )}
               {tab === "releases" && (
                 <ReleasePanel

@@ -37,12 +37,23 @@ All signed-in users can read the workspace. The server checks roles for changes.
 | Role | Workspace permissions |
 | --- | --- |
 | `viewer` | Read features, evidence, and pipeline data |
-| `author` | Edit delivery work and create code links, mappings, lookup versions, quality policies, and release candidates |
+| `author` | Edit delivery work and create code drafts, code links, mappings, lookup versions, quality policies, and release candidates |
 | `validator` | Manage validation and script evidence, triage quality findings, review held deliveries, and queue or cancel fixture checks |
 | `operator` | Configure ingestion, land batches, manage schedules, and submit or cancel queued runs |
 | `approver` | Approve release manifests submitted by a different account |
 
 Repeat `--role` to assign multiple roles to one account. Use `python -m etl_workbench.operators rotate <username>` to issue a replacement token or `disable <username>` to revoke access. Both commands revoke browser sessions. Browser sessions last eight hours. Serve shared deployments over HTTPS so that browser session cookies are marked Secure.
+
+## Edit Python and PySpark drafts
+
+1. Open **Code** in a feature and select **New Draft**. Choose an existing `.py` file or start a new PySpark job from the template. Supply a base commit SHA or leave it blank to use the configured repository's HEAD.
+2. Edit the file, enter a commit message, and select **Commit Draft**. The server checks Python syntax and records the signed-in author's name. **Git history** lists the most recent draft commits. Use **Compare with Base** or **View Diff** to review committed changes.
+3. Place the cursor on a committed line or select a range in the editor. Choose a technical requirement and use **Link Line** or **Link Lines** to record that exact range and commit. The associated requirement shows the committed excerpt.
+4. Select **Create Release Candidate** to open the release form with the committed job path and SHA. Supply the fixture paths and runtime image. The release follows the independent approval and verification workflow.
+
+Each draft edits one UTF-8 Python file up to 1 MiB. Its commits live in the configured Git repository under `workbench/drafts/<draft-id>`. The API writes these branches using a temporary index, leaving the checked-out files and staged changes intact. A shared deployment can use a writable bare Git repository. Keep the draft branches available to the worker and retain them while release manifests or code links reference their commits.
+
+If an author saves from an older revision, Git keeps the newer branch tip and the workbench reports a conflict. Copy pending edits before reloading the draft to reconcile them with the latest commit.
 
 ## Verify a PySpark release
 
@@ -185,4 +196,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone adds an in-workbench Python and PySpark editor with Git-backed drafts.
+The next milestone connects Git-backed drafts to remote code review and release promotion.

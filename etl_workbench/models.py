@@ -562,3 +562,14 @@ class ExecutionRequest(Item, Base):
     release: Mapped["Release"] = relationship()
     batch: Mapped["RawBatch | None"] = relationship()
     requester: Mapped["OperatorAccount"] = relationship()
+
+
+class CodeDraft(Item, Base):
+    __tablename__ = "code_drafts"
+
+    feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), index=True)
+    title: Mapped[str] = mapped_column(String(120))
+    job_path: Mapped[str] = mapped_column(String(512))
+    base_commit: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    creator: Mapped["OperatorAccount"] = relationship()
