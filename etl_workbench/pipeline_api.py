@@ -33,6 +33,7 @@ class RunView(BaseModel):
     release_id: UUID
     release_version: str
     verification_id: UUID
+    deployment_id: int | None
     input_sha256: str
     manifest_sha256: str
     commit_sha: str
@@ -107,6 +108,7 @@ def run_view(run: m.PipelineRun) -> RunView:
         release_id=run.release_id,
         release_version=run.release.version,
         verification_id=run.verification_id,
+        deployment_id=run.deployment_id,
         input_sha256=run.batch.sha256,
         manifest_sha256=run.release.manifest_sha256,
         commit_sha=run.release.manifest["commit_sha"],
@@ -121,21 +123,29 @@ def run_view(run: m.PipelineRun) -> RunView:
     )
 
 
-@router.get("/features/{feature_id}/pipeline", response_model=PipelineView)
-def feature_pipeline(feature_id: UUID, db: Db):
-    require(db, m.Feature, feature_id)
+def list_batches(db: Db, feature_id: UUID) -> list[BatchView]:
     batches = db.scalars(
         select(m.RawBatch)
         .where(m.RawBatch.feature_id == feature_id)
         .order_by(m.RawBatch.created_at.desc(), m.RawBatch.id)
     ).all()
-    runs = db.scalars(
+    return [BatchView.model_validate(batch) for batch in batches]
+
+
+def run_summaries(feature_id: UUID):
+    return (
         select(m.PipelineRun)
         .join(m.PipelineRun.batch)
         .where(m.RawBatch.feature_id == feature_id)
         .options(joinedload(m.PipelineRun.batch), joinedload(m.PipelineRun.release))
         .order_by(m.PipelineRun.id.desc())
-    ).all()
+    )
+
+
+@router.get("/features/{feature_id}/pipeline", response_model=PipelineView)
+def feature_pipeline(feature_id: UUID, db: Db):
+    require(db, m.Feature, feature_id)
+    runs = db.scalars(run_summaries(feature_id).where(m.PipelineRun.deployment_id.is_(None))).all()
     latest = next((run.id for run in runs if run.status == m.PipelineStatus.SUCCEEDED), None)
     eligible = db.scalars(
         select(m.Release)
@@ -146,7 +156,7 @@ def feature_pipeline(feature_id: UUID, db: Db):
         .order_by(m.Release.created_at.desc(), m.Release.id)
     ).all()
     return PipelineView(
-        batches=[BatchView.model_validate(batch) for batch in batches],
+        batches=list_batches(db, feature_id),
         runs=[run_view(run) for run in runs],
         latest_published_run_id=latest,
         eligible_releases=[EligibleRelease.model_validate(release) for release in eligible],

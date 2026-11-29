@@ -70,7 +70,7 @@ def land_batch(
     return batch, created
 
 
-def passing_verification():
+def passing_verification(verification_id: UUID | None = None):
     """Reuse matching checks for a release with independent approval."""
     independent_approval = (
         select(m.ReleaseAuthorization.release_id)
@@ -82,7 +82,7 @@ def passing_verification():
         .correlate(m.Release)
         .exists()
     )
-    return (
+    checks = (
         select(m.ReleaseCheck.id)
         .where(
             m.ReleaseCheck.release_id == m.Release.id,
@@ -94,19 +94,26 @@ def passing_verification():
         )
         .order_by(m.ReleaseCheck.created_at.desc(), m.ReleaseCheck.id)
     )
+    if verification_id is not None:
+        checks = checks.where(m.ReleaseCheck.id == verification_id)
+    return checks
 
 
 def verified_batch_manifest(
     db: Session,
     release: m.Release,
     batch: m.RawBatch,
+    *,
+    verification_id: UUID | None = None,
 ) -> tuple[ReleaseManifest, UUID]:
     if release.feature_id != batch.feature_id:
         raise verify_release.VerificationError(
             "Choose a batch that belongs to the release feature."
         )
     manifest = verify_release.approved_manifest(release)
-    verification_id = db.scalar(passing_verification().where(m.Release.id == release.id).limit(1))
+    verification_id = db.scalar(
+        passing_verification(verification_id).where(m.Release.id == release.id).limit(1)
+    )
     if verification_id is None:
         raise verify_release.VerificationError("The release needs passing fixture verification.")
     return manifest, verification_id
@@ -116,14 +123,19 @@ def stage_run(
     db: Session,
     release: m.Release,
     batch: m.RawBatch,
+    *,
+    deployment: m.ProductionDeployment | None = None,
 ) -> tuple[m.PipelineRun, ReleaseManifest]:
-    manifest, verification_id = verified_batch_manifest(db, release, batch)
+    manifest, verification_id = verified_batch_manifest(
+        db, release, batch, verification_id=deployment.verification_id if deployment else None
+    )
 
     started_at = datetime.now(UTC)
     run = m.PipelineRun(
         batch_id=batch.id,
         release_id=release.id,
         verification_id=verification_id,
+        deployment_id=deployment.id if deployment else None,
         status=m.PipelineStatus.RUNNING,
         started_at=started_at,
         detail="Running PySpark.",

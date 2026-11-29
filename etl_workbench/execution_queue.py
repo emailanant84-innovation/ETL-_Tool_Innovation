@@ -7,7 +7,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from etl_workbench import models as m
-from etl_workbench import pipeline, verify_release
+from etl_workbench import pipeline, production, verify_release
 from etl_workbench.git_source import GitSource
 from etl_workbench.scheduler import lock_scheduler
 from etl_workbench.schemas import as_utc
@@ -33,10 +33,16 @@ def request_state(request: m.ExecutionRequest) -> m.ExecutionState:
     return request.state
 
 
-def expire_running(db: Session, now: datetime) -> None:
+def execution_profile(production_only: bool):
+    deployment = m.ExecutionRequest.deployment_id
+    return deployment.is_not(None) if production_only else deployment.is_(None)
+
+
+def expire_running(db: Session, now: datetime, production_only: bool) -> None:
     db.execute(
         update(m.ExecutionRequest)
         .where(
+            execution_profile(production_only),
             m.ExecutionRequest.state == m.ExecutionState.RUNNING,
             m.ExecutionRequest.started_at <= now - pipeline.RUN_WINDOW,
         )
@@ -45,26 +51,40 @@ def expire_running(db: Session, now: datetime) -> None:
 
 
 def enqueue(
-    db: Session, release: m.Release, batch: m.RawBatch | None, requested_by: UUID
+    db: Session,
+    release: m.Release,
+    batch: m.RawBatch | None,
+    requested_by: UUID,
+    *,
+    deployment: m.ProductionDeployment | None = None,
 ) -> tuple[m.ExecutionRequest, bool]:
     if batch is None:
+        if deployment is not None:
+            raise ValueError("Production requests require a source batch.")
         verify_release.approved_manifest(release)
     else:
-        pipeline.verified_batch_manifest(db, release, batch)
+        pipeline.verified_batch_manifest(
+            db, release, batch, verification_id=deployment.verification_id if deployment else None
+        )
     lock_scheduler(db)
+    if deployment is not None:
+        production.require_active(db, deployment, release)
     now = datetime.now(UTC)
-    expire_running(db, now)
+    expire_running(db, now, deployment is not None)
     batch_id = batch.id if batch is not None else None
+    deployment_id = deployment.id if deployment else None
     existing = db.scalar(
         select(m.ExecutionRequest).where(
             m.ExecutionRequest.release_id == release.id,
             m.ExecutionRequest.batch_id == batch_id,
+            m.ExecutionRequest.deployment_id == deployment_id,
             m.ExecutionRequest.state.in_(ACTIVE),
         )
     )
     request = existing or m.ExecutionRequest(
         release_id=release.id,
         batch_id=batch_id,
+        deployment_id=deployment_id,
         requested_by=requested_by,
         state=m.ExecutionState.QUEUED,
         created_at=now,
@@ -118,13 +138,17 @@ def finish(
         raise ExecutionExpired(EXPIRED)
 
 
-def process_next(db: Session, git: GitSource) -> m.ExecutionRequest | None:
+def process_next(
+    db: Session, git: GitSource, *, production_only: bool = False
+) -> m.ExecutionRequest | None:
     lock_scheduler(db)
     now = datetime.now(UTC)
-    expire_running(db, now)
+    expire_running(db, now, production_only)
     request = db.scalar(
         select(m.ExecutionRequest)
-        .where(m.ExecutionRequest.state == m.ExecutionState.QUEUED)
+        .where(
+            m.ExecutionRequest.state == m.ExecutionState.QUEUED, execution_profile(production_only)
+        )
         .order_by(m.ExecutionRequest.created_at, m.ExecutionRequest.id)
         .limit(1)
     )
@@ -137,10 +161,15 @@ def process_next(db: Session, git: GitSource) -> m.ExecutionRequest | None:
     batch = request.batch
     run, manifest = None, None
     try:
+        deployment = request.deployment
+        if deployment is not None:
+            if batch is None:
+                raise ValueError("Production requests require a source batch.")
+            production.require_active(db, deployment, release)
         if batch is None:
             verify_release.approved_manifest(release)
         else:
-            run, manifest = pipeline.stage_run(db, release, batch)
+            run, manifest = pipeline.stage_run(db, release, batch, deployment=deployment)
     except (verify_release.VerificationError, ValueError) as exc:
         request.state = m.ExecutionState.FAILED
         request.detail = str(exc)[:200]
@@ -179,14 +208,14 @@ def process_next(db: Session, git: GitSource) -> m.ExecutionRequest | None:
             pipeline.execute_run(db, run, manifest, git, on_result=record_run)
     except ExecutionExpired:
         db.rollback()
-        expire_running(db, datetime.now(UTC))
+        expire_running(db, datetime.now(UTC), production_only)
         db.commit()
     except KeyboardInterrupt:
         db.rollback()
         try:
             finish(db, request_id, m.ExecutionState.INTERRUPTED, "The worker was stopped.")
         except ExecutionExpired:
-            expire_running(db, datetime.now(UTC))
+            expire_running(db, datetime.now(UTC), production_only)
         db.commit()
         raise
     except verify_release.VerificationError as exc:
@@ -195,6 +224,6 @@ def process_next(db: Session, git: GitSource) -> m.ExecutionRequest | None:
         try:
             finish(db, request_id, m.ExecutionState.FAILED, str(exc))
         except ExecutionExpired:
-            expire_running(db, datetime.now(UTC))
+            expire_running(db, datetime.now(UTC), production_only)
         db.commit()
     return request

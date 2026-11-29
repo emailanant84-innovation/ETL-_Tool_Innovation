@@ -39,7 +39,7 @@ All signed-in users can read the workspace. The server checks roles for changes.
 | `viewer` | Read features, evidence, and pipeline data |
 | `author` | Edit delivery work, create drafts, code links, mappings, lookup versions, quality policies, and release candidates, and publish review branches |
 | `validator` | Manage validation and script evidence, triage quality findings, review held deliveries, and queue or cancel fixture checks |
-| `operator` | Configure ingestion, land batches, manage schedules, submit or cancel queued runs, and promote reviewed releases |
+| `operator` | Configure ingestion, land batches, manage schedules, submit or cancel queued runs, and promote and activate reviewed releases |
 | `approver` | Approve release manifests submitted by a different account |
 
 Repeat `--role` to assign multiple roles to one account. Use `python -m etl_workbench.operators rotate <username>` to issue a replacement token or `disable <username>` to revoke access. Both commands revoke browser sessions. Browser sessions last eight hours. Serve shared deployments over HTTPS so that browser session cookies are marked Secure.
@@ -96,6 +96,19 @@ export ETL_GIT_REVIEW_WEB_URL=https://git.example.org/team/pipelines
 3. After independent workbench approval and passing fixture verification, an operator selects **Check Review and Promote**. The workbench checks the remote target and creates the annotated tag `workbench/production/<release-id>` at the original release commit.
 
 The production tag carries the manifest fingerprint, qualifying fixture check, and reviewed target tip. The workbench records the publisher, promoter, and timestamps. The app creates refs once and retries use the original evidence. Protect the production tag namespace on the Git host and configure deployment automation to consume those tags.
+
+## Run a production deployment
+
+1. In **Production**, select a promoted release and choose **Activate in Production**. The API confirms the remote production tag matches the promotion record. Each activation pins the tag object, Git commit, manifest fingerprint, and original passing fixture check.
+2. Select a landed batch from the feature and choose **Queue Production Run**. Start a production worker with the same database settings and access to the pinned Git commit and Spark image.
+
+```sh
+uv run --locked python -m etl_workbench.worker --profile production
+```
+
+The **Production** view shows deployment history, production requests, run details, and output for the active deployment. Activate an earlier promoted release to roll back the selection, then queue a batch to publish output for that new deployment record. A worker rejects a request for a deployment that was replaced before the request started. A run already underway stays linked to its original deployment and remains available in run history after it finishes.
+
+The production worker handles manual production requests. Default workers continue to run fixture checks, development batches, and schedules. Development schedule dependencies use development publications. The profiles share landed batches, workspace access, quality evidence, and Iceberg storage. Quality findings and archived production outputs carry the deployment ID.
 
 ## Run a development batch
 
@@ -215,4 +228,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone adds a production execution profile that selects promoted releases and records deployments.
+The next milestone adds production scheduling tied to active deployments.

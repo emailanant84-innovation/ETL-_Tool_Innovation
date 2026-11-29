@@ -4,13 +4,14 @@ import { TablePreview } from "./data-preview";
 import { ExecutionRequestList, useExecutionRequests } from "./execution-queue";
 import { api } from "./model";
 
-type Batch = { id: string; filename: string; sha256: string; row_count: number };
-type PipelineRun = {
+export type Batch = { id: string; filename: string; sha256: string; row_count: number };
+export type PipelineRun = {
   id: number;
   batch_id: string;
   release_id: string;
   release_version: string;
   verification_id: string;
+  deployment_id: number | null;
   input_sha256: string;
   manifest_sha256: string;
   commit_sha: string;
@@ -169,37 +170,49 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload 
               cancel={canUpload ? queue.cancel : undefined} />
           </section>
           <div className="section-heading"><h3>Pipeline runs</h3></div>
-          {pipeline.runs.length === 0 && <p className="empty-panel">No pipeline runs yet.</p>}
-          {pipeline.runs.map((run) => (
-            <details className="panel release-card" key={run.id}>
-              <summary>
-                <strong>Run #{run.id} · {run.release_version}</strong>
-                <span className={"status status-" + statusClasses[run.status]}>{statusLabels[run.status]}</span>
-              </summary>
-              <p className="description">{run.detail}</p>
-              <dl className="manifest-files">
-                <dt>Source batch</dt><dd className="code">{run.batch_id}</dd>
-                <dt>Input SHA-256</dt><dd className="code">{run.input_sha256}</dd>
-                <dt>Release ID</dt><dd className="code">{run.release_id}</dd>
-                <dt>Manifest SHA-256</dt><dd className="code">{run.manifest_sha256}</dd>
-                {run.mapping_version && <><dt>Mapping</dt><dd>{run.mapping_version}</dd></>}
-                <dt>Git commit</dt><dd className="code">{run.commit_sha}</dd>
-                <dt>Runtime image</dt><dd className="code">{run.image_id}</dd>
-                <dt>Verification check</dt><dd className="code">{run.verification_id}</dd>
-                <dt>Started</dt><dd>{new Date(run.started_at).toLocaleString()}</dd>
-                {run.finished_at && <><dt>Finished</dt><dd>{new Date(run.finished_at).toLocaleString()}</dd></>}
-                {run.output_sha256 && <><dt>Output SHA-256</dt><dd className="code">{run.output_sha256}</dd></>}
-              </dl>
-              {run.status === "succeeded" && (
-                <button className="button secondary" onClick={() => {
-                  setHistoricalRun(run.id);
-                  document.getElementById("curated-heading")?.scrollIntoView({ block: "start" });
-                }}>View Curated Output</button>
-              )}
-            </details>
-          ))}
+          <PipelineRunList runs={pipeline.runs} openOutput={(id) => {
+            setHistoricalRun(id);
+            document.getElementById("curated-heading")?.scrollIntoView({ block: "start" });
+          }} />
         </>
       )}
     </section>
+  );
+}
+
+export function PipelineRunList({ runs, openOutput }: {
+  runs: PipelineRun[];
+  openOutput: (id: number) => void;
+}) {
+  return (
+    <>
+    {runs.length === 0 && <p className="empty-panel">No pipeline runs yet.</p>}
+    {runs.map((run) => (
+      <details className="panel release-card" key={run.id}>
+        <summary>
+          <strong>Run #{run.id} · {run.release_version}</strong>
+          <span className={"status status-" + statusClasses[run.status]}>{statusLabels[run.status]}</span>
+        </summary>
+        <p className="description">{run.detail}</p>
+        <dl className="manifest-files">
+          {run.deployment_id && <><dt>Deployment</dt><dd>#{run.deployment_id}</dd></>}
+          <dt>Source batch</dt><dd className="code">{run.batch_id}</dd>
+          <dt>Input SHA-256</dt><dd className="code">{run.input_sha256}</dd>
+          <dt>Release ID</dt><dd className="code">{run.release_id}</dd>
+          <dt>Manifest SHA-256</dt><dd className="code">{run.manifest_sha256}</dd>
+          {run.mapping_version && <><dt>Mapping</dt><dd>{run.mapping_version}</dd></>}
+          <dt>Git commit</dt><dd className="code">{run.commit_sha}</dd>
+          <dt>Runtime image</dt><dd className="code">{run.image_id}</dd>
+          <dt>Verification check</dt><dd className="code">{run.verification_id}</dd>
+          <dt>Started</dt><dd>{new Date(run.started_at).toLocaleString()}</dd>
+          {run.finished_at && <><dt>Finished</dt><dd>{new Date(run.finished_at).toLocaleString()}</dd></>}
+          {run.output_sha256 && <><dt>Output SHA-256</dt><dd className="code">{run.output_sha256}</dd></>}
+        </dl>
+        {run.status === "succeeded" && (
+          <button className="button secondary" onClick={() => openOutput(run.id)}>View Curated Output</button>
+        )}
+      </details>
+    ))}
+    </>
   );
 }

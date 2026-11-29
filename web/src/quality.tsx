@@ -23,6 +23,7 @@ type FindingState = keyof typeof states;
 type Result = {
   id: string;
   pipeline_run_id: number;
+  deployment_id: number | null;
   rule_key: string;
   rule_title: string;
   severity: Rule["severity"];
@@ -165,6 +166,7 @@ function ResultCard({ result, title, openRequirement, openDataset, save, busy, c
         <dt>Rule key</dt><dd className="code">{result.rule_key}</dd>
         <dt>Severity</dt><dd>{result.severity === "blocking" ? "Blocking" : "Warning"}</dd>
         <dt>Release</dt><dd>{result.release_version}</dd>
+        {result.deployment_id && <><dt>Production deployment</dt><dd>#{result.deployment_id}</dd></>}
         <dt>Candidate SHA-256</dt><dd className="code">{result.output_sha256}</dd>
         {!canTriage && result.assignee && <><dt>Assignee</dt><dd>{result.assignee}</dd></>}
         {!canTriage && result.note && <><dt>Review note</dt><dd>{result.note}</dd></>}

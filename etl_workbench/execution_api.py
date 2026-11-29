@@ -9,6 +9,7 @@ from etl_workbench import execution_queue
 from etl_workbench import models as m
 from etl_workbench.auth import OPERATOR, VALIDATOR, Actor, check_role
 from etl_workbench.database import Db, require
+from etl_workbench.review_git import DeliveryConflict
 from etl_workbench.schemas import Input, Record, Timestamp
 from etl_workbench.verify_release import VerificationError
 
@@ -24,6 +25,7 @@ class RequestView(Record):
     release_id: UUID
     version: str
     batch_id: UUID | None
+    deployment_id: int | None
     filename: str | None
     requested_by: str
     state: m.ExecutionState
@@ -42,6 +44,7 @@ def request_view(request: m.ExecutionRequest) -> RequestView:
         release_id=request.release_id,
         version=request.release.version,
         batch_id=request.batch_id,
+        deployment_id=request.deployment_id,
         filename=request.batch.filename if request.batch else None,
         requested_by=request.requester.username,
         state=state,
@@ -55,7 +58,7 @@ def request_view(request: m.ExecutionRequest) -> RequestView:
 
 
 @router.get("/features/{feature_id}/execution-requests", response_model=list[RequestView])
-def list_requests(feature_id: UUID, kind: Literal["verification", "batch"], db: Db):
+def list_requests(feature_id: UUID, kind: Literal["verification", "batch", "production"], db: Db):
     require(db, m.Feature, feature_id)
     batch = m.ExecutionRequest.batch_id
     items = db.scalars(
@@ -63,6 +66,7 @@ def list_requests(feature_id: UUID, kind: Literal["verification", "batch"], db: 
         .join(m.ExecutionRequest.release)
         .where(
             m.Release.feature_id == feature_id,
+            execution_queue.execution_profile(kind == "production"),
             batch.is_(None) if kind == "verification" else batch.is_not(None),
         )
         .options(
@@ -80,9 +84,21 @@ def list_requests(feature_id: UUID, kind: Literal["verification", "batch"], db: 
     return [request_view(item) for item in items]
 
 
-def submit(db: Db, release: m.Release, batch: m.RawBatch | None, actor: Actor, response: Response):
+def submit(
+    db: Db,
+    release: m.Release,
+    batch: m.RawBatch | None,
+    actor: Actor,
+    response: Response,
+    *,
+    deployment: m.ProductionDeployment | None = None,
+):
     try:
-        request, created = execution_queue.enqueue(db, release, batch, actor.id)
+        request, created = execution_queue.enqueue(
+            db, release, batch, actor.id, deployment=deployment
+        )
+    except DeliveryConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except (VerificationError, ValueError) as exc:
         raise HTTPException(422, str(exc)) from exc
     if not created:

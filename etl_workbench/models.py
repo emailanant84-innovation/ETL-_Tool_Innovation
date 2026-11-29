@@ -266,6 +266,9 @@ class PipelineRun(Base):
     batch_id: Mapped[UUID] = mapped_column(ForeignKey("raw_batches.id"), index=True)
     release_id: Mapped[UUID] = mapped_column(ForeignKey("releases.id"), index=True)
     verification_id: Mapped[UUID] = mapped_column(ForeignKey("release_checks.id"))
+    deployment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("production_deployments.id", name="fk_pipeline_runs_deployment"), index=True
+    )
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[PipelineStatus] = mapped_column(
@@ -548,6 +551,9 @@ class ExecutionRequest(Item, Base):
 
     release_id: Mapped[UUID] = mapped_column(ForeignKey("releases.id"), index=True)
     batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("raw_batches.id"))
+    deployment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("production_deployments.id", name="fk_execution_requests_deployment"), index=True
+    )
     requested_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
     state: Mapped[ExecutionState] = mapped_column(
         DatabaseEnum(ExecutionState, native_enum=False, create_constraint=True),
@@ -562,6 +568,7 @@ class ExecutionRequest(Item, Base):
     release: Mapped["Release"] = relationship()
     batch: Mapped["RawBatch | None"] = relationship()
     requester: Mapped["OperatorAccount"] = relationship()
+    deployment: Mapped["ProductionDeployment | None"] = relationship()
 
 
 class CodeDraft(Item, Base):
@@ -605,3 +612,21 @@ class ReleasePromotion(Base):
     tag_sha: Mapped[str | None] = mapped_column(String(64))
     promoted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     promoter: Mapped["OperatorAccount"] = relationship()
+
+
+class ProductionDeployment(Base):
+    __tablename__ = "production_deployments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), index=True)
+    release_id: Mapped[UUID] = mapped_column(ForeignKey("release_promotions.release_id"))
+    verification_id: Mapped[UUID] = mapped_column(ForeignKey("release_checks.id"))
+    tag_sha: Mapped[str] = mapped_column(String(64))
+    commit_sha: Mapped[str] = mapped_column(String(64))
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    deployed_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    deployed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    release: Mapped["Release"] = relationship(
+        primaryjoin="foreign(ProductionDeployment.release_id) == Release.id", viewonly=True
+    )
+    deployer: Mapped["OperatorAccount"] = relationship()
