@@ -239,3 +239,4 @@ pre.code { overflow: auto; padding: 12px; color: #d6ebe7; background: #15292f; b
 .field-definition { display: contents; }
 .reference-entries { margin: 10px 0; }
 @media (max-width: 440px) { .field-definition { display: block; } }
+.schedule-upstreams { margin: 8px 0 0; padding-left: 21px; color: var(--muted); }

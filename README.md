@@ -1,6 +1,6 @@
 # ETL Tool Innovation
 
-A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, a development batch pipeline, and no-code field mappings.
+A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, a development batch pipeline, no-code field mappings, and development scheduling.
 
 ## Current workflow
 
@@ -66,6 +66,22 @@ This development pipeline stores whole-batch snapshots in the application databa
 
 Mapping and reference versions belong to a feature. Each mapping emits ordered CSV text fields for the job’s input schema. Refreshing a lookup requires a new mapping and release to apply it to runs. Selecting Raw CSV input sends the input directly to the job.
 
+## Schedule development pipelines
+
+Open **Schedule** in a feature and choose a verified release, a fixed source batch or **Latest landed batch**, and an interval in minutes. The first automatic request becomes due one interval after enabling the schedule. Higher priority requests dispatch first among work that is ready.
+
+Select upstream features and a maximum publication age to gate a request. The worker checks each upstream feature’s current successful publication for freshness and records the qualifying run IDs. The scheduled job reads the selected source batch from its own feature.
+
+Run the worker from the same checkout and with the same database and Git settings as the API.
+
+```sh
+uv run --locked python -m etl_workbench.scheduler
+```
+
+Use `--once` to check the queue and launch at most one run. Use **Run Now** to submit manual work, **Cancel Request** to cancel queued work, and **Refresh schedule** to see the result and the linked Pipeline run. Pausing cancels queued automatic requests. A running job can finish or be interrupted from the worker terminal.
+
+The development worker uses UTC intervals, coalesces overdue slots, and allows one outstanding scheduled or manual request per feature. A queued request keeps the release, batch selection policy, dependency rules, and priority it received when submitted. Configuration edits apply to later requests.
+
 ## Verify the application
 
 ```sh
@@ -82,4 +98,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone adds scheduling and dependency-aware execution for development pipelines. Later milestones add lakehouse integration.
+The next milestone adds lakehouse storage for raw and curated data, with dataset metadata and lineage.

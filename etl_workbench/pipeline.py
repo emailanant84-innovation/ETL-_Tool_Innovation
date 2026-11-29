@@ -14,7 +14,7 @@ from etl_workbench.database import build_engine, database_url
 from etl_workbench.git_source import GitSource, GitUnavailable, configured_git_source, sha256
 from etl_workbench.mapping_engine import parse_csv, prepare_input
 from etl_workbench.release_contract import fingerprint_rows
-from etl_workbench.schemas import as_utc
+from etl_workbench.schemas import ReleaseManifest, as_utc
 
 RUN_WINDOW = timedelta(seconds=verify_release.TIMEOUT_SECONDS + 45)
 
@@ -45,6 +45,7 @@ def land_batch(
         content=content,
         row_count=len(rows),
         columns=columns,
+        created_at=datetime.now(UTC),
     )
     db.add(batch)
     try:
@@ -71,7 +72,11 @@ def passing_verification():
     )
 
 
-def run_batch(db: Session, release: m.Release, batch: m.RawBatch, git: GitSource) -> m.PipelineRun:
+def stage_run(
+    db: Session,
+    release: m.Release,
+    batch: m.RawBatch,
+) -> tuple[m.PipelineRun, ReleaseManifest]:
     if release.feature_id != batch.feature_id:
         raise verify_release.VerificationError(
             "Choose a batch that belongs to the release feature."
@@ -81,7 +86,6 @@ def run_batch(db: Session, release: m.Release, batch: m.RawBatch, git: GitSource
     if verification_id is None:
         raise verify_release.VerificationError("The release needs passing fixture verification.")
 
-    content, digest = batch.content, batch.sha256
     started_at = datetime.now(UTC)
     run = m.PipelineRun(
         batch_id=batch.id,
@@ -92,6 +96,18 @@ def run_batch(db: Session, release: m.Release, batch: m.RawBatch, git: GitSource
         detail="Running PySpark.",
     )
     db.add(run)
+    return run, manifest
+
+
+def execute_run(
+    db: Session,
+    run: m.PipelineRun,
+    manifest: ReleaseManifest,
+    git: GitSource,
+) -> m.PipelineRun:
+    started_at = as_utc(run.started_at)
+    content, digest = run.batch.content, run.batch.sha256
+    # Release the database connection and transaction before waiting on Spark.
     db.commit()
 
     try:
@@ -111,6 +127,9 @@ def run_batch(db: Session, release: m.Release, batch: m.RawBatch, git: GitSource
     except KeyboardInterrupt:
         run.status = m.PipelineStatus.FAILED
         run.detail = "The operator interrupted the run."
+        run.finished_at = datetime.now(UTC)
+        db.commit()
+        raise
     else:
         run.status = m.PipelineStatus.SUCCEEDED
         run.detail = "Curated snapshot created."
@@ -121,6 +140,15 @@ def run_batch(db: Session, release: m.Release, batch: m.RawBatch, git: GitSource
     run.finished_at = datetime.now(UTC)
     db.commit()
     return run
+
+
+def run_batch(db: Session, release: m.Release, batch: m.RawBatch, git: GitSource) -> m.PipelineRun:
+    run, manifest = stage_run(db, release, batch)
+    db.commit()
+    try:
+        return execute_run(db, run, manifest, git)
+    except KeyboardInterrupt:
+        return run
 
 
 def run_status(run: m.PipelineRun) -> str:

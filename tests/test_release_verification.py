@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -9,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from etl_workbench import models, pipeline, verify_release
+from etl_workbench import models, pipeline, scheduler, verify_release
 from etl_workbench.git_source import GitSource, sha256
 from etl_workbench.mapping_engine import MAX_CSV_BYTES, parse_csv
 from etl_workbench.release_contract import RowFingerprint, canonical_json
@@ -209,8 +210,13 @@ def test_approved_pyspark_release_matches_csv_fixture(
         check_id = str(check.id)
 
     batch = upload_csv(client, feature_id, "customer_id,country\n C-007 ,ca\n,us\n")
+    plan = save_schedule(
+        client, feature_id, approval["id"], source_batch_id=batch["id"], enabled=False
+    )
+    request = create(client, f"/features/{feature_id}/schedule/queue", {})
+    assert request["status"] == "queued"
     result = subprocess.run(
-        [sys.executable, "-m", "etl_workbench.pipeline", approval["id"], batch["id"]],
+        [sys.executable, "-m", "etl_workbench.scheduler", "--once"],
         capture_output=True,
         text=True,
         check=False,
@@ -221,6 +227,10 @@ def test_approved_pyspark_release_matches_csv_fixture(
     assert run["verification_id"] == check_id
     assert run["output_rows"] == 1
     assert run["mapping_version"] == "Customer fields · v1"
+    queue = client.get(f"/api/features/{feature_id}/schedule").json()
+    assert queue["schedule"]["id"] == plan["id"]
+    assert queue["dispatches"][0]["pipeline_run_id"] == run["id"]
+    assert queue["dispatches"][0]["status"] == "succeeded"
     assert state["latest_published_run_id"] == run["id"]
     output = client.get(f"/api/pipeline/runs/{run['id']}/output").json()
     assert dict(zip(output["columns"], output["rows"][0], strict=True)) == {
@@ -475,3 +485,137 @@ def test_mapping_errors_are_reported_and_versions_stay_feature_scoped(
         f"/api/mappings/{mapping['id']}/preview", params={"batch_id": other_batch["id"]}
     )
     assert wrong.status_code == 404
+
+
+def save_schedule(client: TestClient, feature_id: str, release_id: str, **settings) -> dict:
+    response = client.put(
+        f"/api/features/{feature_id}/schedule",
+        json={"release_id": release_id, "interval_minutes": 60, **settings},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def verified_candidate(client, feature_id, repo, sha, monkeypatch):
+    release = approve(client, create_candidate(client, feature_id, sha))
+    manifest = release["manifest"]
+    monkeypatch.setattr(
+        verify_release,
+        "container_result",
+        lambda *_: RowFingerprint(manifest["expected_rows"], manifest["expected_rows_sha256"]),
+    )
+    with Session(client.app.state.engine) as db:
+        row = db.get(models.Release, UUID(release["id"]))
+        result = verify_release.verify(db, row, GitSource(repo))
+        assert result.outcome == "passed"
+    return release
+
+
+def test_scheduler_waits_for_fresh_publication_and_records_upstream_run(
+    client: TestClient,
+    repository: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    repo, sha = repository
+    upstream = create(client, "/features", {"title": "Upstream feed"})["id"]
+    downstream = create(client, "/features", {"title": "Downstream feed"})["id"]
+    release_up = verified_candidate(client, upstream, repo, sha, monkeypatch)
+    release_down = verified_candidate(client, downstream, repo, sha, monkeypatch)
+    upload_csv(client, upstream, "customer_id,country\n C-002 ,in\n")
+    upload_csv(client, downstream, "customer_id,country\n C-001 ,ca\n")
+    save_schedule(client, upstream, release_up["id"], priority=1)
+    down = save_schedule(
+        client,
+        downstream,
+        release_down["id"],
+        priority=100,
+        upstream_feature_ids=[upstream],
+        freshness_minutes=5,
+    )
+    cycle = client.put(
+        f"/api/features/{upstream}/schedule",
+        json={
+            "release_id": release_up["id"],
+            "interval_minutes": 60,
+            "upstream_feature_ids": [downstream],
+        },
+    )
+    assert cycle.status_code == 422
+    assert "cycle" in cycle.json()["detail"]
+
+    engine = client.app.state.engine
+    now = datetime.now(UTC)
+    with Session(engine) as db:
+        for schedule in db.query(models.PipelineSchedule):
+            schedule.next_due_at = now - timedelta(hours=3)
+        db.commit()
+
+    monkeypatch.setattr(verify_release, "container_rows", lambda *_: [{"ok": True}])
+    with Session(engine) as db:
+        upstream_run = scheduler.dispatch_next(db, GitSource(repo), now)
+    assert upstream_run is not None
+    up = client.get(f"/api/features/{upstream}/schedule").json()
+    assert up["dispatches"][0]["pipeline_run_id"] == upstream_run
+    assert up["dispatches"][0]["automatic"] is True
+    assert datetime.fromisoformat(up["schedule"]["next_due_at"]) > now
+    status = client.get(f"/api/features/{downstream}/schedule").json()
+    assert status["schedule"]["id"] == down["id"]
+    assert status["dispatches"][0]["status"] == "queued"
+    assert "Upstream feed" in status["dispatches"][0]["detail"]
+
+    with Session(engine) as db:
+        published = db.get(models.PipelineRun, upstream_run)
+        completion = published.finished_at.replace(tzinfo=UTC)
+        published.finished_at = now - timedelta(minutes=10)
+        db.commit()
+        assert scheduler.dispatch_next(db, GitSource(repo), now) is None
+        published.finished_at = completion
+        db.commit()
+        downstream_run = scheduler.dispatch_next(db, GitSource(repo), now + timedelta(seconds=2))
+        assert downstream_run is not None
+        assert scheduler.dispatch_next(db, GitSource(repo), now + timedelta(seconds=2)) is None
+
+    status = client.get(f"/api/features/{downstream}/schedule").json()
+    request = status["dispatches"][0]
+    assert len(status["dispatches"]) == 1
+    assert request["status"] == "succeeded"
+    assert request["pipeline_run_id"] == downstream_run
+    assert request["upstream_runs"] == [{"feature_id": upstream, "run_id": upstream_run}]
+
+
+def test_schedule_priority_pause_and_cancel_apply_to_queued_work(
+    client: TestClient,
+    repository: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    repo, sha = repository
+    low = create(client, "/features", {"title": "Lower priority"})["id"]
+    high = create(client, "/features", {"title": "Higher priority"})["id"]
+    low_release = verified_candidate(client, low, repo, sha, monkeypatch)
+    high_release = verified_candidate(client, high, repo, sha, monkeypatch)
+    save_schedule(client, low, low_release["id"], priority=1)
+    save_schedule(client, high, high_release["id"], priority=90)
+    upload_csv(client, low, "key\nlow\n")
+    upload_csv(client, high, "key\nhigh\n")
+    low_path = f"/features/{low}/schedule"
+    high_path = f"/features/{high}/schedule"
+    first = create(client, low_path + "/queue", {})
+    second = create(client, high_path + "/queue", {})
+    assert client.post("/api" + high_path + "/queue").status_code == 409
+
+    monkeypatch.setattr(verify_release, "container_rows", lambda *_: [{"ok": True}])
+    with Session(client.app.state.engine) as db:
+        assert scheduler.dispatch_next(db, GitSource(repo)) is not None
+    status = client.get("/api" + high_path).json()["dispatches"][0]
+    assert status["id"] == second["id"]
+    assert status["status"] == "succeeded"
+    assert client.get("/api" + low_path).json()["dispatches"][0]["status"] == "queued"
+
+    cancelled = client.post(f"/api/schedule-dispatches/{first['id']}/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    paused = client.patch("/api" + low_path + "/state", json={"enabled": False}).json()
+    assert paused["next_due_at"] is None
+    assert create(client, low_path + "/queue", {})["automatic"] is False
+    resumed = client.patch("/api" + low_path + "/state", json={"enabled": True}).json()
+    assert resumed["next_due_at"]

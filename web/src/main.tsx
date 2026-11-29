@@ -1,6 +1,7 @@
 import "@fontsource-variable/inter";
 import {
   ArrowUpRight,
+  CalendarClock,
   ClipboardCheck,
   Code2,
   GitPullRequest,
@@ -19,6 +20,7 @@ import { CodeLinkPreview } from "./code-link";
 import { WorkForm, type FormSpec } from "./forms";
 import { MappingWorkbench } from "./mappings";
 import { DevelopmentPipeline } from "./pipeline";
+import { ScheduleWorkbench } from "./schedule";
 import { ReleasePanel } from "./releases";
 import {
   api,
@@ -42,6 +44,7 @@ const tabs = [
   { id: "runs", label: "Run History", icon: History },
   { id: "releases", label: "Releases", icon: PackageCheck },
   { id: "pipeline", label: "Pipeline", icon: Workflow },
+  { id: "schedule", label: "Schedule", icon: CalendarClock },
   { id: "mappings", label: "Mappings", icon: ListFilter },
 ] as const;
 type Tab = (typeof tabs)[number]["id"];
@@ -461,6 +464,7 @@ function App() {
                 />
               )}
               {tab === "mappings" && <MappingWorkbench key={shown.id} featureId={shown.id} />}
+              {tab === "schedule" && <ScheduleWorkbench key={shown.id} featureId={shown.id} />}
               {tab === "pipeline" && <DevelopmentPipeline key={shown.id} featureId={shown.id} />}
               {tab === "runs" && (
                 <section aria-labelledby="runs-title">
