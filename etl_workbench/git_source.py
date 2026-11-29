@@ -17,7 +17,11 @@ class GitSource:
         self.root = root
 
     def _git(
-        self, *args: str, stdin: bytes | None = None, env: dict[str, str] | None = None
+        self,
+        *args: str,
+        stdin: bytes | None = None,
+        env: dict[str, str] | None = None,
+        timeout: int = 5,
     ) -> bytes:
         try:
             result = subprocess.run(
@@ -25,7 +29,7 @@ class GitSource:
                 capture_output=True,
                 input=stdin,
                 env=env,
-                timeout=5,
+                timeout=timeout,
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:

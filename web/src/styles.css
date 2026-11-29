@@ -319,3 +319,7 @@ pre.code { overflow: auto; padding: 12px; color: #d6ebe7; background: #15292f; b
 @media (max-width: 600px) {
   .draft-form-row { align-items: stretch; flex-direction: column; }
 }
+
+.release-delivery-body { display: grid; gap: 12px; margin-top: 10px; }
+.release-delivery-body .status { justify-self: start; }
+.release-compare { text-decoration: none; }

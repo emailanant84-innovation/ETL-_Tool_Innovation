@@ -153,6 +153,15 @@ def verified_blob(git: GitSource, commit: str, file: ManifestFile) -> bytes:
     return data
 
 
+def checked_manifest(release: m.Release) -> ReleaseManifest:
+    if sha256(canonical_json(release.manifest)) != release.manifest_sha256:
+        raise VerificationError("The stored release manifest fingerprint has changed.")
+    manifest = ReleaseManifest.model_validate(release.manifest)
+    if manifest.feature_id != release.feature_id or manifest.version != release.version:
+        raise VerificationError("The release identity does not match its manifest.")
+    return manifest
+
+
 def approved_manifest(release: m.Release) -> ReleaseManifest:
     authorization = release.authorization
     if (
@@ -165,13 +174,7 @@ def approved_manifest(release: m.Release) -> ReleaseManifest:
         raise VerificationError(
             "Approve the release with an independent reviewer before execution."
         )
-    if sha256(canonical_json(release.manifest)) != release.manifest_sha256:
-        raise VerificationError("The stored release manifest fingerprint has changed.")
-    manifest = ReleaseManifest.model_validate(release.manifest)
-    if manifest.feature_id != release.feature_id or manifest.version != release.version:
-        raise VerificationError("The release identity does not match its manifest.")
-
-    return manifest
+    return checked_manifest(release)
 
 
 @contextmanager
