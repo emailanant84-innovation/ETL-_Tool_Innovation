@@ -288,3 +288,48 @@ class MappingVersion(Item, Base):
     name: Mapped[str] = mapped_column(String(120))
     version: Mapped[str] = mapped_column(String(48))
     definition: Mapped[dict] = mapped_column(JSON)
+
+
+class SchedulerLock(Base):
+    __tablename__ = "scheduler_lock"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+
+class ScheduleInputs:
+    release_id: Mapped[UUID] = mapped_column(ForeignKey("releases.id"))
+    source_batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("raw_batches.id"))
+    priority: Mapped[int]
+    upstream_feature_ids: Mapped[list[str]] = mapped_column(JSON)
+    freshness_minutes: Mapped[int]
+
+
+class PipelineSchedule(Item, ScheduleInputs, Base):
+    __tablename__ = "pipeline_schedules"
+
+    feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), unique=True)
+    interval_minutes: Mapped[int]
+    enabled: Mapped[bool]
+    next_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DispatchState(StrEnum):
+    QUEUED = "queued"
+    DISPATCHED = "dispatched"
+    CANCELLED = "cancelled"
+    REJECTED = "rejected"
+
+
+class ScheduleDispatch(Item, ScheduleInputs, Base):
+    __tablename__ = "schedule_dispatches"
+
+    schedule_id: Mapped[UUID] = mapped_column(ForeignKey("pipeline_schedules.id"), index=True)
+    automatic: Mapped[bool]
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    state: Mapped[DispatchState] = mapped_column(
+        DatabaseEnum(DispatchState, native_enum=False, create_constraint=True),
+    )
+    detail: Mapped[str] = mapped_column(String(200))
+    pipeline_run_id: Mapped[int | None] = mapped_column(ForeignKey("pipeline_runs.id"), unique=True)
+    upstream_runs: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    run: Mapped["PipelineRun | None"] = relationship()
