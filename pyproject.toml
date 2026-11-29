@@ -14,6 +14,9 @@ dependencies = [
 
 [dependency-groups]
 dev = ["httpx2>=2,<3", "pytest>=8,<10", "ruff>=0.11,<1"]
+lakehouse = [
+    "pyiceberg[pyarrow,sql-sqlite]>=0.12,<0.13",
+]
 
 [tool.ruff]
 line-length = 100

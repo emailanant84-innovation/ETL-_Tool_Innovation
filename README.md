@@ -1,6 +1,6 @@
 # ETL Tool Innovation
 
-A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, a development batch pipeline, no-code field mappings, and development scheduling.
+A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, a development batch pipeline, no-code field mappings, development scheduling, and an Iceberg dataset archive.
 
 ## Current workflow
 
@@ -82,6 +82,22 @@ Use `--once` to check the queue and launch at most one run. Use **Run Now** to s
 
 The development worker uses UTC intervals, coalesces overdue slots, and allows one outstanding scheduled or manual request per feature. A queued request keeps the release, batch selection policy, dependency rules, and priority it received when submitted. Configuration edits apply to later requests.
 
+## Archive datasets in Iceberg
+
+The development lakehouse uses a local Iceberg SQL catalog and Parquet warehouse. The sync worker copies immutable landed batches and successful curated outputs from the application database into one raw and one curated table per feature. Each batch or run has its own snapshot and fingerprint. The **Lakehouse** tab previews those snapshots and links each curated output to its raw input and pipeline release.
+
+Install the optional dependencies and use the same warehouse directory and database settings for the API and sync worker.
+
+```sh
+uv sync --locked --group lakehouse
+export ETL_LAKEHOUSE_DIR="$PWD/.lakehouse"
+uv run --locked --group lakehouse uvicorn etl_workbench.main:app --port 8765
+```
+
+In a second terminal, use the feature’s sync command from the **Lakehouse** tab. Export the same `ETL_LAKEHOUSE_DIR` there. Add `--watch` for continuous sync. A retry can recover an Iceberg commit even if the application stopped before recording it.
+
+Tables use a stable record envelope so CSV header changes retain their history. Filter by `artifact_key` and `row_number > 0` for data rows serialized as JSON. Row zero preserves the exact original CSV in `source_csv` for raw batches and gives empty curated outputs an addressable snapshot. This development configuration runs the API and sync worker on the same host.
+
 ## Verify the application
 
 ```sh
@@ -98,4 +114,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone adds lakehouse storage for raw and curated data, with dataset metadata and lineage.
+The next milestone adds data quality rules and a findings queue tied to dataset snapshots.
