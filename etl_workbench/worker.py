@@ -1,12 +1,13 @@
-"""Run queued verification, manual batch, and scheduled pipeline requests."""
+"""Run queued verification, validation, and pipeline requests."""
 
 import argparse
 import time
+from functools import partial
 
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from etl_workbench import execution_queue, models, scheduler
+from etl_workbench import execution_queue, models, scheduler, script_execution
 from etl_workbench.database import build_engine, database_url
 from etl_workbench.git_source import configured_git_source
 
@@ -23,38 +24,38 @@ def main():
     args = parser.parse_args()
     engine = build_engine(database_url())
     git = configured_git_source()
-    prefer_schedule = False
     production_only = args.profile == "production"
+    queues = [
+        partial(execution_queue.process_next, git=git, production_only=production_only),
+        partial(scheduler.dispatch_next, git=git, production_only=production_only),
+    ]
+    if not production_only:
+        queues.append(partial(script_execution.process_next, git=git))
+    next_queue = 0
     try:
         while True:
             try:
                 with Session(engine) as db:
-                    run_id = (
-                        scheduler.dispatch_next(db, git, production_only=production_only)
-                        if prefer_schedule
-                        else None
-                    )
-                    request = (
-                        execution_queue.process_next(db, git, production_only=production_only)
-                        if run_id is None
-                        else None
-                    )
-                    if request is None and run_id is None and not prefer_schedule:
-                        run_id = scheduler.dispatch_next(db, git, production_only=production_only)
-                    if request is not None:
+                    for offset in range(len(queues)):
+                        index = (next_queue + offset) % len(queues)
+                        result = queues[index](db)
+                        if result is not None:
+                            next_queue = (index + 1) % len(queues)
+                            break
+                    failed = False
+                    if isinstance(result, (models.ExecutionRequest, models.ScriptExecution)):
                         print(
-                            f"Request {request.id} {request.state.value}: {request.detail}",
+                            f"Request {result.id} {result.state.value}: {result.detail}",
                             flush=True,
                         )
-                        prefer_schedule = True
-                        failed = request.state != models.ExecutionState.SUCCEEDED
-                    elif run_id is not None:
-                        run = db.get(models.PipelineRun, run_id)
-                        print(f"Run #{run_id} {run.status.value}: {run.detail}", flush=True)
-                        prefer_schedule = False
+                        failed = result.state != models.ExecutionState.SUCCEEDED or (
+                            isinstance(result, models.ScriptExecution)
+                            and result.outcome == models.RunOutcome.FAILED
+                        )
+                    elif isinstance(result, int):
+                        run = db.get(models.PipelineRun, result)
+                        print(f"Run #{result} {run.status.value}: {run.detail}", flush=True)
                         failed = run.status != models.PipelineStatus.SUCCEEDED
-                    else:
-                        failed = False
             except OperationalError:
                 if args.once:
                     raise
@@ -63,7 +64,7 @@ def main():
                 continue
             if args.once:
                 return int(failed)
-            if request is None and run_id is None:
+            if result is None:
                 time.sleep(5)
     except KeyboardInterrupt:
         return 0

@@ -78,9 +78,9 @@ function PythonEditor({ initial, editable, onChange, onSelect }: {
   return <div className="python-editor" ref={container} />;
 }
 
-type StartRelease = (commit: string, path: string) => void;
+type UseCommit = (commit: string, path: string) => void;
 
-function DraftEditor({ draft, author, requirements, onSave, onDirty, onBusy, onLink, startRelease }: {
+function DraftEditor({ draft, author, requirements, onSave, onDirty, onBusy, onLink, startRelease, startScript }: {
   draft: Draft;
   author: boolean;
   requirements: Requirement[];
@@ -88,7 +88,8 @@ function DraftEditor({ draft, author, requirements, onSave, onDirty, onBusy, onL
   onDirty: (dirty: boolean) => void;
   onBusy: (busy: boolean) => void;
   onLink: () => Promise<void>;
-  startRelease: StartRelease;
+  startRelease: UseCommit;
+  startScript?: UseCommit;
 }) {
   const [source, setSource] = useState(draft.source);
   const [range, setRange] = useState<LineRange>({ start: 1, end: 1 });
@@ -98,7 +99,7 @@ function DraftEditor({ draft, author, requirements, onSave, onDirty, onBusy, onL
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const dirty = source !== draft.source;
-  const canUseCommit = author && draft.file_exists && !dirty && !busy;
+  const canUseCommit = draft.file_exists && !dirty && !busy;
   const rangeLabel = range.start === range.end ? "Line " + range.start : "Lines " + range.start + "–" + range.end;
   const lastLine = source.replace(/\n$/, "").split("\n").length;
 
@@ -176,6 +177,8 @@ function DraftEditor({ draft, author, requirements, onSave, onDirty, onBusy, onL
             <button className="button secondary" disabled={!canUseCommit}
               onClick={() => startRelease(draft.head, draft.job_path)}>Create Release Candidate</button>
           )}
+          {startScript && <button className="button secondary" disabled={!canUseCommit}
+            onClick={() => startScript(draft.head, draft.job_path)}>Add as Test Script</button>}
         </div>
         {author && requirements.length > 0 && (
           <form className="draft-form-row" onSubmit={link}>
@@ -225,14 +228,15 @@ function DraftEditor({ draft, author, requirements, onSave, onDirty, onBusy, onL
   );
 }
 
-export default function CodeDrafts({ featureId, author, requirements, dirty, onDirty, onLink, startRelease }: {
+export default function CodeDrafts({ featureId, author, requirements, dirty, onDirty, onLink, startRelease, startScript }: {
   featureId: string;
   author: boolean;
   requirements: Requirement[];
   dirty: boolean;
   onDirty: (dirty: boolean) => void;
   onLink: () => Promise<void>;
-  startRelease: StartRelease;
+  startRelease: UseCommit;
+  startScript?: UseCommit;
 }) {
   const [items, setItems] = useState<DraftSummary[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -332,7 +336,7 @@ export default function CodeDrafts({ featureId, author, requirements, dirty, onD
       {!busy && !items.length && !creating && !error && <p className="empty-panel">No Python drafts yet.</p>}
       {draft && !busy && (
         <DraftEditor key={draft.id + draft.head} draft={draft} author={author} requirements={requirements}
-          onSave={setDraft} onDirty={onDirty} onBusy={setEditorBusy} onLink={onLink} startRelease={startRelease} />
+          onSave={setDraft} onDirty={onDirty} onBusy={setEditorBusy} onLink={onLink} startRelease={startRelease} startScript={startScript} />
       )}
     </section>
   );

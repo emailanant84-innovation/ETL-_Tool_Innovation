@@ -24,7 +24,7 @@ class ExecutionExpired(RuntimeError):
     pass
 
 
-def request_state(request: m.ExecutionRequest) -> m.ExecutionState:
+def request_state(request: m.ExecutionRequest | m.ScriptExecution) -> m.ExecutionState:
     if (
         request.state == m.ExecutionState.RUNNING
         and datetime.now(UTC) >= as_utc(request.started_at) + pipeline.RUN_WINDOW

@@ -150,28 +150,34 @@ def list_snapshots(
     )
 
 
-def snapshot_data(db: Db, feature_id: UUID, ref: SnapshotRef):
+def snapshot_record(db: Db, feature_id: UUID, ref: SnapshotRef) -> m.RawBatch | m.PipelineRun:
     if isinstance(ref, Landed):
         batch = db.get(m.RawBatch, ref.id)
         if batch is None or batch.feature_id != feature_id:
             raise HTTPException(404, "Snapshot not found for this feature.")
-        if sha256(batch.content) != batch.sha256:
+        return batch
+    run = db.get(m.PipelineRun, ref.id)
+    if run is None or run.batch.feature_id != feature_id:
+        raise HTTPException(404, "Snapshot not found for this feature.")
+    if run.status != m.PipelineStatus.SUCCEEDED or run.output is None:
+        raise HTTPException(422, "Choose a successful curated snapshot.")
+    return run
+
+
+def snapshot_data(db: Db, feature_id: UUID, ref: SnapshotRef):
+    record = snapshot_record(db, feature_id, ref)
+    info = snapshot_view(record)
+    if isinstance(record, m.RawBatch):
+        if sha256(record.content) != info.sha256:
             raise HTTPException(409, "The landed snapshot fingerprint has changed.")
-        names, rows = parse_csv(batch.content)
-        info = snapshot_view(batch)
+        names, rows = parse_csv(record.content)
     else:
-        run = db.get(m.PipelineRun, ref.id)
-        if run is None or run.batch.feature_id != feature_id:
-            raise HTTPException(404, "Snapshot not found for this feature.")
-        if run.status != m.PipelineStatus.SUCCEEDED or run.output is None:
-            raise HTTPException(422, "Choose a successful curated snapshot.")
-        output = run.output
+        output = record.output
         fingerprint = fingerprint_rows(output)
-        if (fingerprint.sha256, fingerprint.count) != (run.output_sha256, run.output_rows):
+        if (fingerprint.sha256, fingerprint.count) != (info.sha256, info.row_count):
             raise HTTPException(409, "The curated snapshot fingerprint has changed.")
         names = list(dict.fromkeys(key for row in output for key in row))
         rows = ([row.get(name) for name in names] for row in output)
-        info = snapshot_view(run)
     columns = snapshot_sql.query_columns(names, info.row_count)
     return info, columns, rows
 

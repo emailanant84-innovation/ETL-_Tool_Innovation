@@ -9,12 +9,14 @@ from pydantic import (
     Field,
     StringConstraints,
     field_validator,
+    model_validator,
 )
 
 from etl_workbench.git_source import COMMIT_PATTERN
 from etl_workbench.mapping_spec import MappingSnapshot
 from etl_workbench.models import (
     RunOutcome,
+    ScriptRuntime,
     SubtaskKind,
     TaskStatus,
     ValidationStage,
@@ -26,6 +28,10 @@ from etl_workbench.quality_spec import QualityPolicySnapshot
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=5000)]
 PlanNote = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
+GitCommit = Annotated[str, StringConstraints(pattern=COMMIT_PATTERN)]
+GitPath = Annotated[str, StringConstraints(min_length=1, max_length=512)]
+Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+ImageId = Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
 
 
 class Input(BaseModel):
@@ -64,16 +70,24 @@ class RequirementSelection(Input):
         return ids
 
 
+class ScriptProgramInput(Input):
+    runtime: ScriptRuntime
+    commit_sha: GitCommit
+    path: GitPath
+
+
 class ScriptCreate(RequirementSelection):
     title: Title
-    source: Annotated[str, StringConstraints(min_length=1, max_length=100_000)]
+    source: Annotated[str, StringConstraints(min_length=1, max_length=100_000)] | None = None
+    program: ScriptProgramInput | None = None
 
-    @field_validator("source")
-    @classmethod
-    def require_content(cls, source: str) -> str:
-        if not source.strip():
-            raise ValueError("Enter the test script.")
-        return source
+    @model_validator(mode="after")
+    def require_one_source(self):
+        if self.program is None and not (self.source or "").strip():
+            raise ValueError("Enter the test script or choose a committed file.")
+        if self.program is not None and self.source is not None:
+            raise ValueError("Submit one script source.")
+        return self
 
 
 class RunCreate(Input):
@@ -118,10 +132,23 @@ class FindingView(WorkItemView):
     status: TaskStatus
 
 
+class ScriptProgramView(BaseModel):
+    runtime: ScriptRuntime
+    commit_sha: str
+    path: str
+    source_sha256: str
+    harness_sha256: str
+    image_id: str
+    submitted_by: str
+    approved_by: str | None
+    approved_at: datetime | None
+
+
 class ScriptView(Record):
     title: str
     source: str
     requirement_ids: list[UUID]
+    program: ScriptProgramView | None
 
 
 class ValidationTaskView(Record):
@@ -149,10 +176,6 @@ class RunView(Record):
     script_title: str
 
 
-GitCommit = Annotated[str, StringConstraints(pattern=COMMIT_PATTERN)]
-GitPath = Annotated[str, StringConstraints(min_length=1, max_length=512)]
-Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-ImageId = Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
 ReleaseVersion = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")]
 
 

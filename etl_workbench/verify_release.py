@@ -49,25 +49,42 @@ def capture_output(command: list[str]) -> bytes:
                 while True:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0 or not selector.select(remaining):
-                        raise VerificationError("The PySpark verification timed out.")
+                        raise VerificationError("The execution container timed out.")
                     chunk = os.read(process.stdout.fileno(), 64 * 1024)
                     if not chunk:
                         break
                     output.extend(chunk)
                     if len(output) > MAX_LOG_BYTES:
                         raise VerificationError(
-                            "The PySpark verification exceeded its output limit."
+                            "The execution container exceeded its output limit."
                         )
             if code := process.wait(timeout=max(0.001, deadline - time.monotonic())):
-                raise VerificationError(f"The PySpark container exited with status {code}.")
+                raise VerificationError(f"The execution container exited with status {code}.")
         finally:
             if process.poll() is None:
                 process.kill()
     return bytes(output)
 
 
-def container_rows(directory: Path, image_id: str) -> list[dict]:
-    name = f"etl-verify-{uuid4().hex}"
+SPARK_ENTRYPOINT = "/opt/spark/bin/spark-submit"
+SPARK_ARGS = [
+    "--master",
+    "local[2]",
+    "--driver-memory",
+    "768m",
+    "--conf",
+    "spark.driver.maxResultSize=32m",
+    "--conf",
+    "spark.ui.enabled=false",
+    "--conf",
+    "spark.driver.host=127.0.0.1",
+    "--conf",
+    "spark.driver.bindAddress=127.0.0.1",
+]
+
+
+def run_container(directory: Path, image_id: str, entrypoint: str, args: list[str]) -> bytes:
+    name = f"etl-job-{uuid4().hex}"
     command = [
         "docker",
         "run",
@@ -91,31 +108,16 @@ def container_rows(directory: Path, image_id: str) -> list[dict]:
         "--env=PYTHONDONTWRITEBYTECODE=1",
         "--mount",
         f"type=bind,source={directory},target=/workbench,readonly",
-        "--entrypoint=/opt/spark/bin/spark-submit",
+        f"--entrypoint={entrypoint}",
         image_id,
-        "--master",
-        "local[2]",
-        "--driver-memory",
-        "768m",
-        "--conf",
-        "spark.driver.maxResultSize=32m",
-        "--conf",
-        "spark.ui.enabled=false",
-        "--conf",
-        "spark.driver.host=127.0.0.1",
-        "--conf",
-        "spark.driver.bindAddress=127.0.0.1",
-        "/workbench/harness.py",
-        "/workbench/approved_job.py",
-        "/workbench/source.csv",
-        str(MAX_ROWS),
+        *args,
     ]
     try:
-        output = capture_output(command)
+        return capture_output(command)
     except OSError as exc:
         raise VerificationError("Docker is unavailable on the verifier host.") from exc
     except subprocess.TimeoutExpired as exc:
-        raise VerificationError("The PySpark verification timed out.") from exc
+        raise VerificationError("The execution container timed out.") from exc
     finally:
         # Also clean up a container if the client timed out or was interrupted.
         with suppress(OSError, subprocess.TimeoutExpired):
@@ -127,6 +129,20 @@ def container_rows(directory: Path, image_id: str) -> list[dict]:
                 check=False,
             )
 
+
+def container_rows(directory: Path, image_id: str) -> list[dict]:
+    output = run_container(
+        directory,
+        image_id,
+        SPARK_ENTRYPOINT,
+        [
+            *SPARK_ARGS,
+            "/workbench/harness.py",
+            "/workbench/approved_job.py",
+            "/workbench/source.csv",
+            str(MAX_ROWS),
+        ],
+    )
     results = [
         line.removeprefix(RESULT_PREFIX)
         for line in output.splitlines()
@@ -178,24 +194,23 @@ def approved_manifest(release: m.Release) -> ReleaseManifest:
 
 
 @contextmanager
-def prepared_job(git: GitSource, manifest: ReleaseManifest, source: bytes) -> Iterator[Path]:
-    job = verified_blob(git, manifest.commit_sha, manifest.job)
-    harness = HARNESS.read_bytes()
-    if sha256(harness) != manifest.harness_sha256:
-        raise VerificationError("Use the verifier version recorded by the release.")
-
+def prepared_files(files: dict[str, bytes]) -> Iterator[Path]:
     with tempfile.TemporaryDirectory(prefix="etl-verification-", dir="/tmp") as work_dir:
         directory = Path(work_dir)
         directory.chmod(0o755)
-        for filename, data in (
-            ("harness.py", harness),
-            ("approved_job.py", job),
-            ("source.csv", source),
-        ):
+        for filename, data in files.items():
             path = directory / filename
             path.write_bytes(data)
             path.chmod(0o644)
         yield directory
+
+
+def prepared_job(git: GitSource, manifest: ReleaseManifest, source: bytes):
+    job = verified_blob(git, manifest.commit_sha, manifest.job)
+    harness = HARNESS.read_bytes()
+    if sha256(harness) != manifest.harness_sha256:
+        raise VerificationError("Use the verifier version recorded by the release.")
+    return prepared_files({"harness.py": harness, "approved_job.py": job, "source.csv": source})
 
 
 def verify(

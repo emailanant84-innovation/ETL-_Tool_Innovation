@@ -1,10 +1,11 @@
 import { X } from "lucide-react";
-import { useEffect, useRef, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ReleaseVersionSelect } from "./mapping-select";
 import { outcomes, subtaskKinds, type Requirement } from "./model";
 
 export type FormSpec =
-  | { type: "feature" | "story" | "script" | "finding" }
+  | { type: "feature" | "story" | "finding" }
+  | { type: "script"; commitSha?: string; jobPath?: string }
   | { type: "release"; commitSha?: string; jobPath?: string }
   | { type: "subtask"; storyId: string }
   | { type: "code-link"; requirementId: string }
@@ -39,6 +40,7 @@ export function WorkForm({
   submit: (data: FormData) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [gitScript, setGitScript] = useState(spec.type === "script" && Boolean(spec.commitSha));
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
@@ -137,10 +139,28 @@ export function WorkForm({
             )}
             {spec.type === "script" ? (
               <>
-                <label>
-                  Python / PySpark script
-                  <textarea name="source" required maxLength={100000} rows={7} className="code" />
+                <label>Script source
+                  <select value={gitScript ? "git" : "manual"} onChange={(event) => setGitScript(event.target.value === "git")}>
+                    <option value="manual">Manual execution</option>
+                    <option value="git">Committed Git file</option>
+                  </select>
                 </label>
+                {gitScript ? (
+                  <>
+                    <div className="form-grid">
+                      <label>Runtime
+                        <select name="runtime">
+                          <option value="python">Python</option>
+                          <option value="pyspark">PySpark</option>
+                        </select>
+                      </label>
+                      <label>File path in Git<input name="path" defaultValue={spec.jobPath} required maxLength={512} /></label>
+                    </div>
+                    <GitCommitInput commit={spec.commitSha} />
+                  </>
+                ) : <label>Python / PySpark script
+                  <textarea name="source" required maxLength={100000} rows={7} className="code" />
+                </label>}
                 <fieldset className="requirement-options">
                   <legend>Technical requirements</legend>
                   {requirements.map((requirement) => (
