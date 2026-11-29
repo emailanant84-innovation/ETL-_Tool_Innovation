@@ -1,6 +1,7 @@
 """Run an approved and verified PySpark release against a landed development batch."""
 
 import argparse
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -95,11 +96,11 @@ def passing_verification():
     )
 
 
-def stage_run(
+def verified_batch_manifest(
     db: Session,
     release: m.Release,
     batch: m.RawBatch,
-) -> tuple[m.PipelineRun, ReleaseManifest]:
+) -> tuple[ReleaseManifest, UUID]:
     if release.feature_id != batch.feature_id:
         raise verify_release.VerificationError(
             "Choose a batch that belongs to the release feature."
@@ -108,6 +109,15 @@ def stage_run(
     verification_id = db.scalar(passing_verification().where(m.Release.id == release.id).limit(1))
     if verification_id is None:
         raise verify_release.VerificationError("The release needs passing fixture verification.")
+    return manifest, verification_id
+
+
+def stage_run(
+    db: Session,
+    release: m.Release,
+    batch: m.RawBatch,
+) -> tuple[m.PipelineRun, ReleaseManifest]:
+    manifest, verification_id = verified_batch_manifest(db, release, batch)
 
     started_at = datetime.now(UTC)
     run = m.PipelineRun(
@@ -127,6 +137,8 @@ def execute_run(
     run: m.PipelineRun,
     manifest: ReleaseManifest,
     git: GitSource,
+    *,
+    on_result: Callable[[m.PipelineRun], None] | None = None,
 ) -> m.PipelineRun:
     started_at = as_utc(run.started_at)
     content, digest = run.batch.content, run.batch.sha256
@@ -183,6 +195,8 @@ def execute_run(
         run.output_sha256 = fingerprint.sha256
 
     run.finished_at = datetime.now(UTC)
+    if on_result is not None:
+        on_result(run)
     db.commit()
     return run
 

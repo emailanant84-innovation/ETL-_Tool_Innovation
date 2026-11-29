@@ -10,7 +10,7 @@ A self-hosted workbench for designing, validating, and operating ETL pipelines. 
 4. Add Python or PySpark test scripts in Script Execution. Each script must link to one or more technical requirements from the same feature. The requirement view shows its associated scripts.
 5. Record outcomes for scripts executed separately and review them in Run History. Create and track discrepancies under Script Findings.
 
-Operators record workflow updates and script execution evidence in the workbench. Verification and pipeline workers run from a trusted host using the same application database.
+Operators record workflow updates and script execution evidence in the workbench. A dedicated worker runs queued verification and pipeline jobs from a trusted host using the same application database.
 
 ## Run locally
 
@@ -38,7 +38,7 @@ All signed-in users can read the workspace. The server checks roles for changes.
 | --- | --- |
 | `viewer` | Read features, evidence, and pipeline data |
 | `author` | Edit delivery work and create code links, mappings, lookup versions, quality policies, and release candidates |
-| `validator` | Manage validation and script evidence, triage quality findings, and review held deliveries |
+| `validator` | Manage validation and script evidence, triage quality findings, review held deliveries, and queue or cancel fixture checks |
 | `operator` | Configure ingestion, land batches, manage schedules, and submit or cancel queued runs |
 | `approver` | Approve release manifests submitted by a different account |
 
@@ -46,35 +46,36 @@ Repeat `--role` to assign multiple roles to one account. Use `python -m etl_work
 
 ## Verify a PySpark release
 
-The application reads committed files from its own Git checkout by default. Set `ETL_GIT_REPOSITORY` for both the API and the verifier to use a different local checkout or mirror.
+The application reads committed files from its own Git checkout by default. Set `ETL_GIT_REPOSITORY` for both the API and worker to use a different local checkout or mirror.
 
 1. On a technical requirement, use **Link Git Code** to record a full commit SHA, a file path, and a line range. Open the link to inspect the exact committed lines.
 2. In **Releases**, create a candidate with a version, PySpark job, CSV input, expected JSONL output, and a local Spark image ID. The manifest captures the commit, file digests, verifier fingerprint, and requirement links at that commit.
 3. A different operator with the approver role reviews the manifest and selects **Approve for Verification**. The release records both operator names, their timestamps, and the approved manifest fingerprint.
-4. From the same project directory and database configuration, run the verifier with that release ID. Use **Refresh verification history** to see the saved result.
+4. A validator selects **Queue Fixture Verification**. The **Verification requests** section tracks status as the worker runs the check. The check and its outcome appear in **Verification history**.
 
 After upgrading, an author can open an earlier release and select **Submit for Independent Approval**. The prior approval date and verification history remain visible. Verification, batch execution, and scheduled dispatch require independent approval. A passing fixture check for the same manifest remains eligible after the new approval.
 
-For the synthetic example, use the three paths in `examples/` and the output of `git rev-parse HEAD` after checking out a commit containing those files. The verifier requires a Linux Docker host and a Spark image with Python and `spark-submit`.
+For the synthetic example, use the three paths in `examples/` and the output of `git rev-parse HEAD` after checking out a commit containing those files. The worker requires a Linux Docker host and a Spark image with Python and `spark-submit`. Pull and inspect the image on that host, then start the worker from the workbench checkout with the same database and Git settings as the API.
 
 ```sh
 docker pull spark:4.3.0-python3
 docker image inspect --format '{{.Id}}' spark:4.3.0-python3
-RELEASE_ID=replace-with-approved-release-id
-uv run --locked python -m etl_workbench.verify_release "$RELEASE_ID"
+uv run --locked python -m etl_workbench.worker
 ```
+
+The worker processes fixture checks, manual batches, and scheduled runs. Use `--once` to process at most one ready request. The queue keeps requester, timestamps, status, and the linked check or run. Identical outstanding manual requests reuse one queue entry. Use **Cancel Request** while a request is queued. An interrupted request can be submitted again after its execution window expires.
 
 A verification job defines `transform(spark, source_path)` and returns a Spark DataFrame. The verifier launches the approved single-file job with its CSV input, no network, read-only mounts, and bounded resources. It compares the returned JSON rows to the approved expected fixture, ignoring row order and retaining duplicate counts. Verification files are limited to 1 MiB each and fixture output to 10,000 rows. Use reviewed code and synthetic fixtures in this local workflow.
 
 ## Run a development batch
 
 1. Open a feature’s **Pipeline** tab and land a UTF-8 CSV file such as `examples/customers.csv`. The **Raw data** panel previews the landed snapshot. Uploading the same bytes to the same feature reuses that batch.
-2. Select a raw batch and a release that passed fixture verification. Run the displayed command from the local workbench checkout using the same database and Git repository configuration as the API.
-3. Use **Refresh pipeline** to see the attempt status and the **Curated data** view. Run details show the raw fingerprint, release manifest, Git commit, runtime image, qualifying verification, and output fingerprint. You can reopen any successful run’s output.
+2. Select a raw batch and a release that passed fixture verification. Select **Queue Batch Run**.
+3. **Manual batch requests** shows the status and run number. A successful run publishes to **Curated data**. Run details show the raw fingerprint, release manifest, Git commit, runtime image, qualifying verification, and output fingerprint. You can reopen any successful run’s output.
 
 The newest successful attempt in launch order is the current publication. A failed or interrupted attempt leaves the prior publication visible. Each retry has a separate run record and uses the same immutable raw batch if selected again.
 
-This development pipeline stores whole-batch snapshots in the application database and launches jobs from a trusted operator shell. CSV input is limited to 1 MiB, the isolated job is limited to 10,000 output rows, and the browser previews up to 100 rows and 50 columns. Use synthetic data for local development.
+This development pipeline stores whole-batch snapshots in the application database. CSV input is limited to 1 MiB, the isolated job is limited to 10,000 output rows, and the browser previews up to 100 rows and 50 columns. Use synthetic data for local development.
 
 ## Design and preview field mappings
 
@@ -91,13 +92,7 @@ Open **Schedule** in a feature and choose a verified release, a fixed source bat
 
 Select upstream features and a maximum publication age to gate a request. The worker checks each upstream feature’s current successful publication for freshness and records the qualifying run IDs. The scheduled job reads the selected source batch from its own feature.
 
-Run the worker from the same checkout and with the same database and Git settings as the API.
-
-```sh
-uv run --locked python -m etl_workbench.scheduler
-```
-
-Use `--once` to check the queue and launch at most one run. Use **Run Now** to submit manual work, **Cancel Request** to cancel queued work, and **Refresh schedule** to see the result and the linked Pipeline run. Pausing cancels queued automatic requests. A running job can finish or be interrupted from the worker terminal.
+The same execution worker processes schedules. Use **Run Now** to initiate a run with the saved schedule settings, **Cancel Request** to cancel queued work, and **Refresh schedule** to see the result and the linked Pipeline run. Pausing cancels queued automatic requests.
 
 The development worker uses UTC intervals, coalesces overdue slots, and allows one outstanding scheduled or manual request per feature. A queued request keeps the release, batch selection policy, dependency rules, and priority it received when submitted. Configuration edits apply to later requests.
 
@@ -190,4 +185,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone moves fixture verification and batch execution into a dedicated worker service with an application-managed queue.
+The next milestone adds an in-workbench Python and PySpark editor with Git-backed drafts.

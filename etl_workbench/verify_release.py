@@ -7,7 +7,7 @@ import selectors
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -195,8 +195,17 @@ def prepared_job(git: GitSource, manifest: ReleaseManifest, source: bytes) -> It
         yield directory
 
 
-def verify(db: Session, release: m.Release, git: GitSource) -> m.ReleaseCheck:
+def verify(
+    db: Session,
+    release: m.Release,
+    git: GitSource,
+    *,
+    on_result: Callable[[m.ReleaseCheck], None] | None = None,
+) -> m.ReleaseCheck:
     manifest = approved_manifest(release)
+    release_id = release.id
+    # Release the database connection before waiting on the runtime.
+    db.commit()
     actual = None
     try:
         source = verified_blob(git, manifest.commit_sha, manifest.input_file)
@@ -233,13 +242,16 @@ def verify(db: Session, release: m.Release, git: GitSource) -> m.ReleaseCheck:
         )
 
     check = m.ReleaseCheck(
-        release_id=release.id,
+        release_id=release_id,
         outcome=outcome,
         detail=detail[:200],
         actual_rows=actual.count if actual else None,
         actual_sha256=actual.sha256 if actual else None,
     )
     db.add(check)
+    if on_result is not None:
+        db.flush()
+        on_result(check)
     db.commit()
     return check
 

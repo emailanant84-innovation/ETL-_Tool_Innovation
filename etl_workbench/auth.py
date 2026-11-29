@@ -93,10 +93,14 @@ AUTHENTICATED = Depends(authenticated)
 Actor = Annotated[m.OperatorAccount, AUTHENTICATED]
 
 
+def check_role(actor: m.OperatorAccount, role: m.OperatorRole) -> None:
+    if role.value not in actor.roles:
+        raise HTTPException(403, f"This action requires the {role.value} role.")
+
+
 def require_role(role: m.OperatorRole):
     def allowed(actor: Actor):
-        if role.value not in actor.roles:
-            raise HTTPException(403, f"This action requires the {role.value} role.")
+        check_role(actor, role)
 
     return Depends(allowed)
 
