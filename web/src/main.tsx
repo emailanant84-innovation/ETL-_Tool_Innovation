@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
+import { SessionGate, type OperatorSession } from "./auth";
 import { CodeLinkPreview } from "./code-link";
 import { WorkForm, type FormSpec } from "./forms";
 import { IngestionWorkbench } from "./ingestion";
@@ -63,16 +64,19 @@ function StatusSelect<T extends string>({
   value,
   label,
   update,
+  disabled,
 }: {
   states: Record<T, string>;
   value: T;
   label: string;
   update: (status: T) => void;
+  disabled?: boolean;
 }) {
   return (
     <select
       className={"status status-" + value}
       aria-label={label}
+      disabled={disabled}
       value={value}
       onChange={(event) => update(event.target.value as T)}
     >
@@ -87,10 +91,12 @@ function Plan({
   plan,
   saving,
   save,
+  editable,
 }: {
   plan: ValidationTask;
   saving: boolean;
   save: (status: TaskState, note: string) => void;
+  editable: boolean;
 }) {
   const [status, setStatus] = useState(plan.status);
   const [note, setNote] = useState(plan.completion_note);
@@ -102,20 +108,20 @@ function Plan({
   return (
     <form className="plan-form" onSubmit={submit}>
       <div className="plan-controls">
-        <StatusSelect states={taskStates} value={status} label="Script Plan status" update={setStatus} />
-        <button className="button secondary" disabled={saving || (status === plan.status && note === plan.completion_note)}>
+        <StatusSelect states={taskStates} value={status} label="Script Plan status" update={setStatus} disabled={!editable} />
+        {editable && <button className="button secondary" disabled={saving || (status === plan.status && note === plan.completion_note)}>
           Save plan
-        </button>
+        </button>}
       </div>
       <label>
         Completion notes
-        <textarea value={note} onChange={(event) => setNote(event.target.value)} rows={3} maxLength={500} />
+        <textarea value={note} readOnly={!editable} onChange={(event) => setNote(event.target.value)} rows={3} maxLength={500} />
       </label>
     </form>
   );
 }
 
-function App() {
+function App({ session, signOut }: { session: OperatorSession; signOut: () => Promise<void> }) {
   const [features, setFeatures] = useState<WorkItem[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [feature, setFeature] = useState<Feature | null>(null);
@@ -285,20 +291,29 @@ function App() {
 
   const shown = feature?.id === activeId ? feature : null;
   const requirements = shown ? requirementsOf(shown) : [];
+  const author = session.roles.includes("author");
+  const validator = session.roles.includes("validator");
+  const operator = session.roles.includes("operator");
 
   return (
     <>
       <header className="topbar">
         <span className="brand-icon"><Workflow size={20} /></span>
         <span>ETL Workbench</span>
+        <div className="operator-menu">
+          <span title={session.roles.join(", ")}>{session.username}</span>
+          <button className="button secondary" onClick={() => void signOut().catch((failure: Error) => setError(failure.message))}>
+            Sign out
+          </button>
+        </div>
       </header>
       <div className="shell">
         <aside className="sidebar" aria-label="Features">
           <div className="sidebar-heading">
             <h2>Features</h2>
-            <button className="icon-button" aria-label="New Feature" disabled={!ready || saving} onClick={() => openForm({ type: "feature" })}>
+            {author && <button className="icon-button" aria-label="New Feature" disabled={!ready || saving} onClick={() => openForm({ type: "feature" })}>
               <Plus size={18} />
-            </button>
+            </button>}
           </div>
           <nav className="feature-nav" aria-label="Feature list">
             {features.map((item) => (
@@ -319,11 +334,13 @@ function App() {
           {ready && !loading && !activeId && (
             <section className="empty-workspace">
               <span className="empty-icon"><GitPullRequest size={26} /></span>
-              <h1>Create your first feature</h1>
-              <p>Organize user stories and technical requirements with a linked Validation Epic.</p>
-              <button className="button primary" onClick={() => openForm({ type: "feature" })}>
-                <Plus size={16} /> New Feature
-              </button>
+              <h1>{author ? "Create your first feature" : "No features yet"}</h1>
+              {author && <>
+                <p>Organize user stories and technical requirements with a linked Validation Epic.</p>
+                <button className="button primary" onClick={() => openForm({ type: "feature" })}>
+                  <Plus size={16} /> New Feature
+                </button>
+              </>}
             </section>
           )}
           {shown && (
@@ -333,7 +350,7 @@ function App() {
                   <h1>{shown.title}</h1>
                   {shown.description && <p className="description">{shown.description}</p>}
                 </div>
-                <StatusSelect states={workStates} value={shown.status} label="Feature status"
+                <StatusSelect states={workStates} value={shown.status} label="Feature status" disabled={!author}
                   update={(status) => update("/features/" + shown.id + "/status", { status })} />
               </div>
               <nav className="tabbar" aria-label="Feature views">
@@ -348,11 +365,11 @@ function App() {
                 <section aria-labelledby="delivery-title">
                   <div className="section-heading">
                     <h2 id="delivery-title">User stories</h2>
-                    <button className="button primary" onClick={() => openForm({ type: "story" })}>
+                    {author && <button className="button primary" onClick={() => openForm({ type: "story" })}>
                       <Plus size={16} /> Add Story
-                    </button>
+                    </button>}
                   </div>
-                  {shown.stories.length === 0 && <p className="empty-panel">Add a user story to start capturing requirements.</p>}
+                  {shown.stories.length === 0 && <p className="empty-panel">No user stories yet.</p>}
                   {shown.stories.map((story) => (
                     <article className="panel story" key={story.id}>
                       <div className="item-heading">
@@ -360,7 +377,7 @@ function App() {
                           <h3>{story.title}</h3>
                           {story.description && <p className="description">{story.description}</p>}
                         </div>
-                        <StatusSelect states={workStates} value={story.status} label={story.title + " status"}
+                        <StatusSelect states={workStates} value={story.status} label={story.title + " status"} disabled={!author}
                           update={(status) => update("/stories/" + story.id + "/status", { status })} />
                       </div>
                       {story.subtasks.map((subtask) => (
@@ -382,19 +399,19 @@ function App() {
                             {subtask.kind === "technical_requirement" && (
                               <div className="requirement-code">
                                 {subtask.code_links.map((link) => <CodeLinkPreview key={link.id} link={link} />)}
-                                <button className="button secondary" onClick={() => openForm({
+                                {author && <button className="button secondary" onClick={() => openForm({
                                   type: "code-link", requirementId: subtask.id,
-                                })}><Link2 size={14} /> Link Git Code</button>
+                                })}><Link2 size={14} /> Link Git Code</button>}
                               </div>
                             )}
                           </div>
-                          <StatusSelect states={workStates} value={subtask.status} label={subtask.title + " status"}
+                          <StatusSelect states={workStates} value={subtask.status} label={subtask.title + " status"} disabled={!author}
                             update={(status) => update("/subtasks/" + subtask.id + "/status", { status })} />
                         </div>
                       ))}
-                      <button className="button secondary add-subtask" onClick={() => openForm({ type: "subtask", storyId: story.id })}>
+                      {author && <button className="button secondary add-subtask" onClick={() => openForm({ type: "subtask", storyId: story.id })}>
                         <Plus size={15} /> Add Subtask
-                      </button>
+                      </button>}
                     </article>
                   ))}
                 </section>
@@ -410,12 +427,12 @@ function App() {
                       <div className="item-heading">
                         <h3>{stages[task.stage]}</h3>
                         {task.stage !== "script_plan" && (
-                          <StatusSelect states={taskStates} value={task.status} label={stages[task.stage] + " status"}
+                          <StatusSelect states={taskStates} value={task.status} label={stages[task.stage] + " status"} disabled={!validator}
                             update={(status) => update("/validation-tasks/" + task.id + "/status", { status })} />
                         )}
                       </div>
                       {task.stage === "script_plan" && (
-                        <Plan key={task.id + task.status + task.completion_note} plan={task} saving={saving}
+                        <Plan key={task.id + task.status + task.completion_note} plan={task} saving={saving} editable={validator}
                           save={(status, completion_note) => update("/features/" + shown.id + "/script-plan", { status, completion_note }, "PUT")} />
                       )}
                       {task.stage === "script_execution" && (
@@ -435,17 +452,17 @@ function App() {
                                   ))}
                                 </div>
                                 <pre className="code">{script.source}</pre>
-                                <button className="button secondary" onClick={() => openForm({
+                                {validator && <button className="button secondary" onClick={() => openForm({
                                   type: "run", scriptId: script.id, scriptTitle: script.title,
-                                })}>Record Run</button>
+                                })}>Record Run</button>}
                               </div>
                             </details>
                           ))}
-                          {requirements.length === 0 && <p className="muted">Add a technical requirement before adding a script.</p>}
-                          <button className="button secondary task-action" disabled={requirements.length === 0}
+                          {validator && requirements.length === 0 && <p className="muted">A script needs a linked technical requirement.</p>}
+                          {validator && <button className="button secondary task-action" disabled={requirements.length === 0}
                             onClick={() => openForm({ type: "script" })}>
                             <Plus size={15} /> Add Test Script
-                          </button>
+                          </button>}
                         </>
                       )}
                       {task.stage === "script_findings" && (
@@ -456,13 +473,13 @@ function App() {
                                 <h4>{finding.title}</h4>
                                 {finding.description && <p className="description">{finding.description}</p>}
                               </div>
-                              <StatusSelect states={taskStates} value={finding.status} label={finding.title + " status"}
+                              <StatusSelect states={taskStates} value={finding.status} label={finding.title + " status"} disabled={!validator}
                                 update={(status) => update("/findings/" + finding.id + "/status", { status })} />
                             </div>
                           ))}
-                          <button className="button secondary task-action" onClick={() => openForm({ type: "finding" })}>
+                          {validator && <button className="button secondary task-action" onClick={() => openForm({ type: "finding" })}>
                             <Plus size={15} /> Add Finding
-                          </button>
+                          </button>}
                         </>
                       )}
                     </article>
@@ -474,22 +491,23 @@ function App() {
                   key={shown.id}
                   featureId={shown.id}
                   revision={releaseRevision}
+                  session={session}
                   createRelease={() => openForm({ type: "release" })}
                 />
               )}
-              {tab === "mappings" && <MappingWorkbench key={shown.id} featureId={shown.id} />}
+              {tab === "mappings" && <MappingWorkbench key={shown.id} featureId={shown.id} editable={author} />}
               {tab === "lakehouse" && <LakehouseWorkbench key={shown.id} featureId={shown.id} initialDatasetId={lakehouseDataset} />}
-              {tab === "schedule" && <ScheduleWorkbench key={shown.id} featureId={shown.id} />}
+              {tab === "schedule" && <ScheduleWorkbench key={shown.id} featureId={shown.id} editable={operator} />}
               {tab === "quality" && (
-                <QualityWorkbench key={shown.id} featureId={shown.id} requirements={requirements}
+                <QualityWorkbench key={shown.id} featureId={shown.id} requirements={requirements} canAuthor={author} canTriage={validator}
                   openDataset={(id) => { setLakehouseDataset(id); setTab("lakehouse"); }}
                   openRequirement={(id) => { setHighlight(id); setTab("delivery"); }} />
               )}
               {tab === "ingestion" && (
-                <IngestionWorkbench key={shown.id} featureId={shown.id}
+                <IngestionWorkbench key={shown.id} featureId={shown.id} canOperate={operator} canReview={validator}
                   openBatch={(id) => { setPipelineBatch(id); setTab("pipeline"); }} />
               )}
-              {tab === "pipeline" && <DevelopmentPipeline key={shown.id} featureId={shown.id} initialBatchId={pipelineBatch} />}
+              {tab === "pipeline" && <DevelopmentPipeline key={shown.id} featureId={shown.id} initialBatchId={pipelineBatch} canUpload={operator} />}
               {tab === "runs" && (
                 <section aria-labelledby="runs-title">
                   <div className="section-heading"><h2 id="runs-title">Script runs</h2></div>
@@ -516,4 +534,6 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(
+  <SessionGate>{(session, signOut) => <App session={session} signOut={signOut} />}</SessionGate>,
+);

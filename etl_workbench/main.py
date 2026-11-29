@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from etl_workbench import models as m
 from etl_workbench import schemas as s
+from etl_workbench.auth import AUTHENTICATED, AUTHOR, VALIDATOR
+from etl_workbench.auth import router as auth_router
 from etl_workbench.database import Db, build_engine, database_url, require
 from etl_workbench.ingestion_api import router as ingestion_router
 from etl_workbench.lakehouse_api import router as lakehouse_router
@@ -20,6 +22,7 @@ from etl_workbench.quality_api import router as quality_router
 from etl_workbench.releases import router as releases_router
 from etl_workbench.schedule_api import router as schedule_router
 
+public_router = APIRouter(prefix="/api")
 router = APIRouter(prefix="/api")
 
 
@@ -56,7 +59,7 @@ def feature_view(feature: m.Feature) -> s.FeatureView:
     )
 
 
-@router.get("/health")
+@public_router.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
 
@@ -66,7 +69,7 @@ def list_features(db: Db):
     return db.scalars(select(m.Feature).order_by(m.Feature.created_at, m.Feature.id)).all()
 
 
-@router.post("/features", status_code=201, response_model=s.FeatureView)
+@router.post("/features", status_code=201, response_model=s.FeatureView, dependencies=[AUTHOR])
 def create_feature(payload: s.WorkItemCreate, db: Db):
     feature = m.Feature(
         **payload.model_dump(),
@@ -101,7 +104,7 @@ def get_feature(feature_id: UUID, db: Db):
     return feature_view(feature)
 
 
-@router.patch("/features/{feature_id}/status", response_model=s.WorkflowView)
+@router.patch("/features/{feature_id}/status", response_model=s.WorkflowView, dependencies=[AUTHOR])
 def update_feature(feature_id: UUID, payload: s.WorkflowUpdate, db: Db):
     feature = require(db, m.Feature, feature_id)
     feature.status = payload.status
@@ -109,7 +112,12 @@ def update_feature(feature_id: UUID, payload: s.WorkflowUpdate, db: Db):
     return feature
 
 
-@router.post("/features/{feature_id}/stories", status_code=201, response_model=s.StoryView)
+@router.post(
+    "/features/{feature_id}/stories",
+    status_code=201,
+    response_model=s.StoryView,
+    dependencies=[AUTHOR],
+)
 def create_story(feature_id: UUID, payload: s.WorkItemCreate, db: Db):
     require(db, m.Feature, feature_id)
     story = m.Story(feature_id=feature_id, **payload.model_dump())
@@ -118,7 +126,7 @@ def create_story(feature_id: UUID, payload: s.WorkItemCreate, db: Db):
     return story
 
 
-@router.patch("/stories/{story_id}/status", response_model=s.WorkflowView)
+@router.patch("/stories/{story_id}/status", response_model=s.WorkflowView, dependencies=[AUTHOR])
 def update_story(story_id: UUID, payload: s.WorkflowUpdate, db: Db):
     story = require(db, m.Story, story_id)
     story.status = payload.status
@@ -126,7 +134,12 @@ def update_story(story_id: UUID, payload: s.WorkflowUpdate, db: Db):
     return story
 
 
-@router.post("/stories/{story_id}/subtasks", status_code=201, response_model=s.SubtaskView)
+@router.post(
+    "/stories/{story_id}/subtasks",
+    status_code=201,
+    response_model=s.SubtaskView,
+    dependencies=[AUTHOR],
+)
 def create_subtask(story_id: UUID, payload: s.SubtaskCreate, db: Db):
     require(db, m.Story, story_id)
     subtask = m.StorySubtask(story_id=story_id, **payload.model_dump())
@@ -135,7 +148,7 @@ def create_subtask(story_id: UUID, payload: s.SubtaskCreate, db: Db):
     return subtask
 
 
-@router.patch("/subtasks/{subtask_id}/status", response_model=s.SubtaskView)
+@router.patch("/subtasks/{subtask_id}/status", response_model=s.SubtaskView, dependencies=[AUTHOR])
 def update_subtask(subtask_id: UUID, payload: s.WorkflowUpdate, db: Db):
     subtask = require(db, m.StorySubtask, subtask_id)
     subtask.status = payload.status
@@ -143,7 +156,11 @@ def update_subtask(subtask_id: UUID, payload: s.WorkflowUpdate, db: Db):
     return subtask
 
 
-@router.put("/features/{feature_id}/script-plan", response_model=s.ValidationTaskView)
+@router.put(
+    "/features/{feature_id}/script-plan",
+    response_model=s.ValidationTaskView,
+    dependencies=[VALIDATOR],
+)
 def update_script_plan(feature_id: UUID, payload: s.PlanUpdate, db: Db):
     task = stage_task(db, feature_id, m.ValidationStage.SCRIPT_PLAN)
     task.status = payload.status
@@ -152,7 +169,11 @@ def update_script_plan(feature_id: UUID, payload: s.PlanUpdate, db: Db):
     return task
 
 
-@router.patch("/validation-tasks/{task_id}/status", response_model=s.ValidationTaskView)
+@router.patch(
+    "/validation-tasks/{task_id}/status",
+    response_model=s.ValidationTaskView,
+    dependencies=[VALIDATOR],
+)
 def update_validation_task(task_id: UUID, payload: s.TaskUpdate, db: Db):
     task = require(db, m.ValidationTask, task_id)
     task.status = payload.status
@@ -160,7 +181,12 @@ def update_validation_task(task_id: UUID, payload: s.TaskUpdate, db: Db):
     return task
 
 
-@router.post("/features/{feature_id}/scripts", status_code=201, response_model=s.ScriptView)
+@router.post(
+    "/features/{feature_id}/scripts",
+    status_code=201,
+    response_model=s.ScriptView,
+    dependencies=[VALIDATOR],
+)
 def create_script(feature_id: UUID, payload: s.ScriptCreate, db: Db):
     task = stage_task(db, feature_id, m.ValidationStage.SCRIPT_EXECUTION)
     requirements = db.scalars(
@@ -185,7 +211,12 @@ def create_script(feature_id: UUID, payload: s.ScriptCreate, db: Db):
     return script_view(script)
 
 
-@router.post("/features/{feature_id}/findings", status_code=201, response_model=s.FindingView)
+@router.post(
+    "/features/{feature_id}/findings",
+    status_code=201,
+    response_model=s.FindingView,
+    dependencies=[VALIDATOR],
+)
 def create_finding(feature_id: UUID, payload: s.WorkItemCreate, db: Db):
     task = stage_task(db, feature_id, m.ValidationStage.SCRIPT_FINDINGS)
     finding = m.Finding(task_id=task.id, **payload.model_dump())
@@ -194,7 +225,9 @@ def create_finding(feature_id: UUID, payload: s.WorkItemCreate, db: Db):
     return finding
 
 
-@router.patch("/findings/{finding_id}/status", response_model=s.FindingView)
+@router.patch(
+    "/findings/{finding_id}/status", response_model=s.FindingView, dependencies=[VALIDATOR]
+)
 def update_finding(finding_id: UUID, payload: s.TaskUpdate, db: Db):
     finding = require(db, m.Finding, finding_id)
     finding.status = payload.status
@@ -213,7 +246,9 @@ def run_view(run: m.ScriptRun, script_title: str) -> s.RunView:
     )
 
 
-@router.post("/scripts/{script_id}/runs", status_code=201, response_model=s.RunView)
+@router.post(
+    "/scripts/{script_id}/runs", status_code=201, response_model=s.RunView, dependencies=[VALIDATOR]
+)
 def record_script_run(script_id: UUID, payload: s.RunCreate, db: Db):
     script = require(db, m.TestScript, script_id)
     run = m.ScriptRun(script_id=script_id, **payload.model_dump())
@@ -245,14 +280,19 @@ def create_app(url: str | None = None, *, serve_web: bool = False) -> FastAPI:
             engine.dispose()
 
     app = FastAPI(title="Enterprise ETL Workbench", version="0.1.0", lifespan=lifespan)
-    app.include_router(router)
-    app.include_router(releases_router)
-    app.include_router(pipeline_router)
-    app.include_router(mappings_router)
-    app.include_router(lakehouse_router)
-    app.include_router(quality_router)
-    app.include_router(ingestion_router)
-    app.include_router(schedule_router)
+    app.include_router(public_router)
+    app.include_router(auth_router)
+    for protected in (
+        router,
+        releases_router,
+        pipeline_router,
+        mappings_router,
+        lakehouse_router,
+        quality_router,
+        ingestion_router,
+        schedule_router,
+    ):
+        app.include_router(protected, dependencies=[AUTHENTICATED])
     web_dist = Path(__file__).resolve().parents[1] / "web" / "dist"
     if serve_web and web_dist.is_dir():
         app.mount("/", StaticFiles(directory=web_dist, html=True), name="workbench")

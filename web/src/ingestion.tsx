@@ -31,10 +31,11 @@ const stateLabels = { accepted: "Accepted", held: "Awaiting Review", rejected: "
 const stateClasses = { accepted: "complete", held: "blocked", rejected: "failed" };
 const maxSequence = 2147483647;
 
-function ReceiptCard({ receipt, schema, busy, openBatch, review }: {
+function ReceiptCard({ receipt, schema, busy, openBatch, review, canReview }: {
   receipt: Receipt;
   schema?: Schema;
   busy: boolean;
+  canReview: boolean;
   openBatch: (id: string) => void;
   review: (id: string, approve: boolean, note: string) => void;
 }) {
@@ -98,7 +99,7 @@ function ReceiptCard({ receipt, schema, busy, openBatch, review }: {
         {changes && <pre className="code ingestion-changes" aria-label="Source change payload">{JSON.stringify(changes, null, 2)}</pre>}
       </>}
       {preview && <TablePreview path={"/ingestion/receipts/" + receipt.id + "/preview"} label="Submitted CSV" />}
-      {receipt.state === "held" && (
+      {canReview && receipt.state === "held" && (
         <form className="mapping-form finding-form" onSubmit={decide}>
           <label>Schema review note<textarea name="note" rows={3} required maxLength={5000} /></label>
           <div className="mapping-actions">
@@ -111,7 +112,9 @@ function ReceiptCard({ receipt, schema, busy, openBatch, review }: {
   );
 }
 
-export function IngestionWorkbench({ featureId, openBatch }: { featureId: string; openBatch: (id: string) => void }) {
+export function IngestionWorkbench({ featureId, openBatch, canOperate, canReview }: {
+  featureId: string; openBatch: (id: string) => void; canOperate: boolean; canReview: boolean;
+}) {
   const [sources, setSources] = useState<Source[]>([]);
   const [sourceId, setSourceId] = useState("");
   const [detail, setDetail] = useState<SourceDetails | null>(null);
@@ -208,8 +211,8 @@ export function IngestionWorkbench({ featureId, openBatch }: { featureId: string
         <div className="mapping-actions">
           {selectedId && <button className="icon-button" aria-label="Refresh source" disabled={loading || busy}
             onClick={() => { setError(""); setRefresh((value) => value + 1); }}><RefreshCw size={15} /></button>}
-          <button className="button primary" disabled={adding || loadingList || busy}
-            onClick={() => { setError(""); setSourceType("csv"); setAdding(true); }}><Plus size={15} /> New Source</button>
+          {canOperate && <button className="button primary" disabled={adding || loadingList || busy}
+            onClick={() => { setError(""); setSourceType("csv"); setAdding(true); }}><Plus size={15} /> New Source</button>}
         </div>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
@@ -240,7 +243,7 @@ export function IngestionWorkbench({ featureId, openBatch }: { featureId: string
           </div>
         </form>
       )}
-      {!loadingList && !sources.length && !adding && <p className="empty-panel">Create a source to track ordered CSV deliveries.</p>}
+      {!loadingList && !sources.length && !adding && <p className="empty-panel">No ingestion sources yet.</p>}
       {sources.length > 0 && (
         <div className="panel mapping-form">
           <label>Source<select value={selectedId ?? ""} disabled={busy} onChange={(event) => {
@@ -269,7 +272,7 @@ export function IngestionWorkbench({ featureId, openBatch }: { featureId: string
               <p>Set <code>{"ETL_SOURCE_" + current.source.managed.connection_key + "_DSN"}</code> in the worker environment.</p>
               <pre className="code">{"uv run --locked python -m etl_workbench.extract_source " + current.source.id}</pre>
             </section>
-          ) : (
+          ) : canOperate && (
             <form className="panel mapping-form" onSubmit={upload} key={current.source.id + ":" + current.source.checkpoint}>
               <div className="form-grid">
                 <label>Sequence<input type="number" min={1} max={maxSequence} name="sequence" required
@@ -295,7 +298,7 @@ export function IngestionWorkbench({ featureId, openBatch }: { featureId: string
           <div className="section-heading"><h3>Delivery history</h3></div>
           {!current.receipts.length && <p className="empty-panel">Source deliveries will appear here.</p>}
           {current.receipts.map((receipt) => (
-            <ReceiptCard key={receipt.id} receipt={receipt} busy={busy || loading} openBatch={openBatch}
+            <ReceiptCard key={receipt.id} receipt={receipt} busy={busy || loading} openBatch={openBatch} canReview={canReview}
               schema={current.schemas.find((item) => item.id === receipt.schema_id)} review={review} />
           ))}
         </>

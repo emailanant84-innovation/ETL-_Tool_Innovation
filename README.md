@@ -1,6 +1,6 @@
 # ETL Tool Innovation
 
-A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, a development batch pipeline, no-code field mappings, development scheduling, an Iceberg dataset archive, release-scoped data quality checks, checkpointed CSV ingestion, and managed PostgreSQL extraction.
+A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, independent release approval, repeatable verification of a PySpark release, a development batch pipeline, no-code field mappings, development scheduling, an Iceberg dataset archive, release-scoped data quality checks, checkpointed CSV ingestion, and managed PostgreSQL extraction.
 
 ## Current workflow
 
@@ -10,7 +10,7 @@ A self-hosted workbench for designing, validating, and operating ETL pipelines. 
 4. Add Python or PySpark test scripts in Script Execution. Each script must link to one or more technical requirements from the same feature. The requirement view shows its associated scripts.
 5. Record outcomes for scripts executed separately and review them in Run History. Create and track discrepancies under Script Findings.
 
-The development UI is intended for a single local operator using test data. Status updates, script evidence, and approval for local verification are recorded manually. Shared environments will require authentication, role-based approval, and a dedicated execution service.
+Operators record workflow updates and script execution evidence in the workbench. Verification and pipeline workers run from a trusted host using the same application database.
 
 ## Run locally
 
@@ -19,22 +19,41 @@ Requires Python 3.12+, [uv](https://docs.astral.sh/uv/), and Node.js 22.12+.
 ```sh
 uv sync --locked
 uv run --locked alembic upgrade head
+uv run --locked python -m etl_workbench.operators create build-author --role author
+uv run --locked python -m etl_workbench.operators create release-reviewer --role approver
 npm --prefix web ci
 npm --prefix web run build
 uv run --locked uvicorn etl_workbench.main:app --port 8765
 ```
 
-Open [the workbench](http://127.0.0.1:8765/) or [the OpenAPI documentation](http://127.0.0.1:8765/docs). For frontend development with hot reload, keep the API running and use `npm --prefix web run dev`.
+Open the workbench and enter the token printed by the provisioning command. API clients can send the same token in the `Authorization: Bearer` header. For frontend development with hot reload, keep the API running and use `npm --prefix web run dev`. [Workbench](http://127.0.0.1:8765/) · [OpenAPI documentation](http://127.0.0.1:8765/docs)
 
 SQLite is the local default. To use PostgreSQL, set `DATABASE_URL` to a `postgresql+psycopg://` connection string before running migrations and starting the API. Supply the connection string through the environment.
+
+## Manage operator access
+
+All signed-in users can read the workspace. The server checks roles for changes.
+
+| Role | Workspace permissions |
+| --- | --- |
+| `viewer` | Read features, evidence, and pipeline data |
+| `author` | Edit delivery work and create code links, mappings, lookup versions, quality policies, and release candidates |
+| `validator` | Manage validation and script evidence, triage quality findings, and review held deliveries |
+| `operator` | Configure ingestion, land batches, manage schedules, and submit or cancel queued runs |
+| `approver` | Approve release manifests submitted by a different account |
+
+Repeat `--role` to assign multiple roles to one account. Use `python -m etl_workbench.operators rotate <username>` to issue a replacement token or `disable <username>` to revoke access. Both commands revoke browser sessions. Browser sessions last eight hours. Serve shared deployments over HTTPS so that browser session cookies are marked Secure.
 
 ## Verify a PySpark release
 
 The application reads committed files from its own Git checkout by default. Set `ETL_GIT_REPOSITORY` for both the API and the verifier to use a different local checkout or mirror.
 
 1. On a technical requirement, use **Link Git Code** to record a full commit SHA, a file path, and a line range. Open the link to inspect the exact committed lines.
-2. In **Releases**, create a candidate with a version, PySpark job, CSV input, expected JSONL output, and a local Spark image ID. The manifest captures the commit, file digests, verifier fingerprint, and requirement links at that commit. Review the manifest and select **Approve for Verification**.
-3. From the same project directory and database configuration, run the verifier with that release ID. Use **Refresh verification history** to see the saved result.
+2. In **Releases**, create a candidate with a version, PySpark job, CSV input, expected JSONL output, and a local Spark image ID. The manifest captures the commit, file digests, verifier fingerprint, and requirement links at that commit.
+3. A different operator with the approver role reviews the manifest and selects **Approve for Verification**. The release records both operator names, their timestamps, and the approved manifest fingerprint.
+4. From the same project directory and database configuration, run the verifier with that release ID. Use **Refresh verification history** to see the saved result.
+
+After upgrading, an author can open an earlier release and select **Submit for Independent Approval**. The prior approval date and verification history remain visible. Verification, batch execution, and scheduled dispatch require independent approval. A passing fixture check for the same manifest remains eligible after the new approval.
 
 For the synthetic example, use the three paths in `examples/` and the output of `git rev-parse HEAD` after checking out a commit containing those files. The verifier requires a Linux Docker host and a Spark image with Python and `spark-submit`.
 
@@ -120,7 +139,8 @@ The upload API uses the source ID shown in the Ingestion tab and accepts a `text
 
 ```sh
 SOURCE_ID=replace-with-source-id
-curl --fail-with-body -H 'Content-Type: text/csv' --data-binary @examples/customers.csv \
+curl --fail-with-body -H "Authorization: Bearer $OPERATOR_TOKEN" \
+  -H 'Content-Type: text/csv' --data-binary @examples/customers.csv \
   "http://127.0.0.1:8765/api/ingestion/sources/$SOURCE_ID/batches?sequence=1&filename=customers.csv"
 ```
 
@@ -170,4 +190,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone adds authenticated operator access and independent release approvals.
+The next milestone moves fixture verification and batch execution into a dedicated worker service with an application-managed queue.

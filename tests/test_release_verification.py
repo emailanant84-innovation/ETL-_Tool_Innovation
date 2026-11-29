@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from etl_workbench import models, pipeline, scheduler, verify_release
@@ -83,9 +84,10 @@ def create_candidate(client: TestClient, feature_id: str, commit: str, **updates
     )
 
 
-def approve(client: TestClient, release: dict) -> dict:
+def approve(client, release: dict) -> dict:
     response = client.post(
         f"/api/releases/{release['id']}/approve",
+        headers=client.approver_headers,
         json={
             "manifest_sha256": release["manifest_sha256"],
         },
@@ -150,11 +152,21 @@ def test_approval_freezes_manifest_and_verification_records_outcomes(
     manifest = candidate["manifest"]
     assert manifest["requirements"][0]["code_links"] == [link]
     assert candidate["approved_at"] is None
+    assert candidate["authorization"]["submitter"]["username"] == "test-author"
+    assert candidate["authorization"]["approver"] is None
+    assert (
+        client.post(
+            f"/api/releases/{release_id}/approve",
+            json={"manifest_sha256": candidate["manifest_sha256"]},
+        ).status_code
+        == 403
+    )
     assert "mapping" not in manifest
     assert sha256(canonical_json(manifest)) == candidate["manifest_sha256"]
     assert (
         client.post(
             f"/api/releases/{release_id}/approve",
+            headers=client.approver_headers,
             json={
                 "manifest_sha256": "0" * 64,
             },
@@ -168,6 +180,8 @@ def test_approval_freezes_manifest_and_verification_records_outcomes(
 
     approval = approve(client, candidate)
     assert approval["approved_at"]
+    assert approval["authorization"]["approver"]["username"] == "test-approver"
+    assert approval["authorization"]["approved_manifest_sha256"] == candidate["manifest_sha256"]
     assert approve(client, candidate)["approved_at"] == approval["approved_at"]
     create(client, link_path, {"commit_sha": sha, "path": JOB, "start_line": 1, "end_line": 2})
     fetched = client.get(f"/api/features/{feature_id}/releases").json()[0]
@@ -186,6 +200,52 @@ def test_approval_freezes_manifest_and_verification_records_outcomes(
     checks = client.get(f"/api/features/{feature_id}/releases").json()[0]["checks"]
     assert {check["outcome"] for check in checks} == {"failed", "passed"}
     assert all(check["actual_rows"] == 2 for check in checks)
+
+
+def test_legacy_approval_needs_new_independent_review(client, repository, requirement, monkeypatch):
+    feature_id, _, _ = requirement
+    repo, commit = repository
+    release = approve(client, create_candidate(client, feature_id, commit))
+    release_id = UUID(release["id"])
+    manifest = release["manifest"]
+    fixture = RowFingerprint(manifest["expected_rows"], manifest["expected_rows_sha256"])
+    monkeypatch.setattr(verify_release, "container_result", lambda *_: fixture)
+    with Session(client.app.state.engine) as db:
+        check = verify_release.verify(db, db.get(models.Release, release_id), GitSource(repo))
+        assert check.outcome == models.VerificationOutcome.PASSED
+        db.execute(
+            delete(models.ReleaseAuthorization).where(
+                models.ReleaseAuthorization.release_id == release_id,
+            )
+        )
+        db.commit()
+        legacy = db.get(models.Release, release_id)
+        with pytest.raises(verify_release.VerificationError, match="independent reviewer"):
+            verify_release.approved_manifest(legacy)
+
+    pipeline_path = f"/api/features/{feature_id}/pipeline"
+    release_path = f"/api/releases/{release_id}"
+    assert client.get(pipeline_path).json()["eligible_releases"] == []
+    approval = client.post(
+        release_path + "/approve",
+        headers=client.approver_headers,
+        json={"manifest_sha256": release["manifest_sha256"]},
+    )
+    assert approval.status_code == 409
+    assert client.post(release_path + "/submit", headers=client.approver_headers).status_code == 403
+    response = client.post(release_path + "/submit")
+    assert response.status_code == 200, response.text
+    submitted = response.json()
+    assert submitted["approved_at"] is None
+    assert submitted["authorization"]["legacy_approved_at"] == release["approved_at"]
+    assert submitted["manifest_sha256"] == release["manifest_sha256"]
+    assert len(submitted["checks"]) == 1
+    assert client.post(release_path + "/submit").status_code == 409
+    assert client.get(pipeline_path).json()["eligible_releases"] == []
+    approve(client, submitted)
+    assert client.get(pipeline_path).json()["eligible_releases"] == [
+        {"id": release["id"], "version": release["version"]}
+    ]
 
 
 @pytest.mark.skipif(

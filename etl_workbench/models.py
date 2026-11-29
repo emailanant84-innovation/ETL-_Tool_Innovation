@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     JSON,
     BigInteger,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     LargeBinary,
@@ -217,6 +218,7 @@ class Release(Item, Base):
     checks: Mapped[list["ReleaseCheck"]] = relationship(
         order_by=lambda: (ReleaseCheck.created_at.desc(), ReleaseCheck.id),
     )
+    authorization: Mapped["ReleaseAuthorization | None"] = relationship()
 
 
 class VerificationOutcome(StrEnum):
@@ -478,3 +480,53 @@ class ManagedDelivery(Base):
     payload: Mapped[dict] = mapped_column(JSON, deferred=True)
     upsert_count: Mapped[int]
     delete_count: Mapped[int]
+
+
+class OperatorRole(StrEnum):
+    VIEWER = "viewer"
+    AUTHOR = "author"
+    VALIDATOR = "validator"
+    OPERATOR = "operator"
+    APPROVER = "approver"
+
+
+class OperatorAccount(Item, Base):
+    __tablename__ = "operator_accounts"
+
+    username: Mapped[str] = mapped_column(String(64), unique=True)
+    token_sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    roles: Mapped[list[str]] = mapped_column(JSON)
+    enabled: Mapped[bool] = mapped_column(default=True)
+
+
+class OperatorSession(Base):
+    __tablename__ = "operator_sessions"
+
+    token_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"), index=True)
+    credential_sha256: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    account: Mapped["OperatorAccount"] = relationship()
+
+
+class ReleaseAuthorization(Base):
+    __tablename__ = "release_authorizations"
+    __table_args__ = (
+        CheckConstraint(
+            "approved_by IS NULL OR approved_by <> submitted_by",
+            name="ck_release_independent_approver",
+        ),
+        CheckConstraint(
+            "(approved_by IS NULL) = (approved_manifest_sha256 IS NULL)",
+            name="ck_release_approval_fingerprint",
+        ),
+    )
+
+    release_id: Mapped[UUID] = mapped_column(ForeignKey("releases.id"), primary_key=True)
+    submitted_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[UUID | None] = mapped_column(ForeignKey("operator_accounts.id"))
+    approved_manifest_sha256: Mapped[str | None] = mapped_column(String(64))
+    legacy_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    submitter: Mapped["OperatorAccount"] = relationship(foreign_keys=[submitted_by])
+    approver: Mapped["OperatorAccount | None"] = relationship(foreign_keys=[approved_by])

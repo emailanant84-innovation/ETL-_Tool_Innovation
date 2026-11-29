@@ -70,11 +70,23 @@ def land_batch(
 
 
 def passing_verification():
-    """Allow reuse only of checks that match the manifest's reviewed output."""
+    """Reuse matching checks for a release with independent approval."""
+    independent_approval = (
+        select(m.ReleaseAuthorization.release_id)
+        .where(
+            m.ReleaseAuthorization.release_id == m.Release.id,
+            m.ReleaseAuthorization.approved_by != m.ReleaseAuthorization.submitted_by,
+            m.ReleaseAuthorization.approved_manifest_sha256 == m.Release.manifest_sha256,
+        )
+        .correlate(m.Release)
+        .exists()
+    )
     return (
         select(m.ReleaseCheck.id)
         .where(
             m.ReleaseCheck.release_id == m.Release.id,
+            m.Release.approved_at.is_not(None),
+            independent_approval,
             m.ReleaseCheck.outcome == m.VerificationOutcome.PASSED,
             m.ReleaseCheck.actual_rows == m.Release.manifest["expected_rows"].as_integer(),
             m.ReleaseCheck.actual_sha256 == m.Release.manifest["expected_rows_sha256"].as_string(),

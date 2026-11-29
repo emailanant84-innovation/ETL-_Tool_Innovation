@@ -154,8 +154,17 @@ def verified_blob(git: GitSource, commit: str, file: ManifestFile) -> bytes:
 
 
 def approved_manifest(release: m.Release) -> ReleaseManifest:
-    if release.approved_at is None:
-        raise VerificationError("Approve the release before running verification.")
+    authorization = release.authorization
+    if (
+        release.approved_at is None
+        or authorization is None
+        or authorization.approved_by is None
+        or authorization.approved_by == authorization.submitted_by
+        or authorization.approved_manifest_sha256 != release.manifest_sha256
+    ):
+        raise VerificationError(
+            "Approve the release with an independent reviewer before execution."
+        )
     if sha256(canonical_json(release.manifest)) != release.manifest_sha256:
         raise VerificationError("The stored release manifest fingerprint has changed.")
     manifest = ReleaseManifest.model_validate(release.manifest)

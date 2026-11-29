@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from etl_workbench import models as m
+from etl_workbench.auth import AUTHOR
 from etl_workbench.database import Db, require
 from etl_workbench.git_source import sha256
 from etl_workbench.mapping_engine import MAX_CSV_BYTES, evaluator_sha256, prepare_input
@@ -62,7 +63,12 @@ def library(feature_id: UUID, db: Db):
     )
 
 
-@router.post("/features/{feature_id}/references", status_code=201, response_model=ReferenceSnapshot)
+@router.post(
+    "/features/{feature_id}/references",
+    status_code=201,
+    response_model=ReferenceSnapshot,
+    dependencies=[AUTHOR],
+)
 def create_reference(feature_id: UUID, payload: ReferenceCreate, db: Db):
     require(db, m.Feature, feature_id)
     row = m.ReferenceVersion(feature_id=feature_id, **payload.model_dump(mode="json"))
@@ -75,7 +81,12 @@ def create_reference(feature_id: UUID, payload: ReferenceCreate, db: Db):
     return reference_snapshot(row)
 
 
-@router.post("/features/{feature_id}/mappings", status_code=201, response_model=MappingSnapshot)
+@router.post(
+    "/features/{feature_id}/mappings",
+    status_code=201,
+    response_model=MappingSnapshot,
+    dependencies=[AUTHOR],
+)
 def create_mapping(feature_id: UUID, payload: MappingCreate, db: Db):
     require(db, m.Feature, feature_id)
     reference_ids = {field.reference_id for field in payload.fields if field.reference_id}

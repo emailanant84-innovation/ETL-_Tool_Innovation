@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
 from etl_workbench import models as m
+from etl_workbench.auth import AUTHOR, VALIDATOR
 from etl_workbench.database import Db, require
 from etl_workbench.pipeline_api import Preview, rows_preview
 from etl_workbench.quality_engine import evaluator_sha256
@@ -89,6 +90,7 @@ def list_policies(feature_id: UUID, db: Db):
     "/features/{feature_id}/quality/policies",
     status_code=201,
     response_model=QualityPolicySnapshot,
+    dependencies=[AUTHOR],
 )
 def create_policy(feature_id: UUID, payload: QualityPolicyCreate, db: Db):
     require(db, m.Feature, feature_id)
@@ -157,7 +159,11 @@ def list_results(feature_id: UUID, db: Db):
     return views
 
 
-@router.patch("/quality/results/{result_id}/triage", response_model=QualityResultView)
+@router.patch(
+    "/quality/results/{result_id}/triage",
+    response_model=QualityResultView,
+    dependencies=[VALIDATOR],
+)
 def triage_finding(result_id: UUID, payload: FindingUpdate, db: Db):
     result = require(db, m.QualityResult, result_id)
     if result.finding_state is None:

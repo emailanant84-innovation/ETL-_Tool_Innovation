@@ -143,7 +143,7 @@ function MappingEditor({ mapping, references, batch, save, busy, close }: {
 
 type Editor = { type: "mapping"; from: Mapping | null } | { type: "reference"; from: Reference | null };
 
-export function MappingWorkbench({ featureId }: { featureId: string }) {
+export function MappingWorkbench({ featureId, editable }: { featureId: string; editable: boolean }) {
   const [library, setLibrary] = useState<Library>({ mappings: [], references: [] });
   const [batches, setBatches] = useState<Batch[]>([]);
   const [mappingId, setMappingId] = useState("");
@@ -198,10 +198,10 @@ export function MappingWorkbench({ featureId }: { featureId: string }) {
     <section aria-labelledby="mapping-heading">
       <div className="section-heading">
         <h2 id="mapping-heading">Field mappings</h2>
-        <button className="button primary" disabled={!!editor}
+        {editable && <button className="button primary" disabled={!!editor}
           onClick={() => { setError(""); setEditor({ type: "mapping", from: null }); }}>
           <Plus size={15} /> New Mapping
-        </button>
+        </button>}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       {editor?.type === "mapping" && <MappingEditor mapping={editor.from} references={library.references}
@@ -231,8 +231,8 @@ export function MappingWorkbench({ featureId }: { featureId: string }) {
                 </div>
               ))}
             </dl>
-            <button className="button secondary" disabled={!!editor}
-              onClick={() => setEditor({ type: "mapping", from: mapping })}>Create Mapping Version</button>
+            {editable && <button className="button secondary" disabled={!!editor}
+              onClick={() => setEditor({ type: "mapping", from: mapping })}>Create Mapping Version</button>}
           </details>
         )}
         {batch && (
@@ -251,14 +251,14 @@ export function MappingWorkbench({ featureId }: { featureId: string }) {
 
       <div className="section-heading">
         <h3>Reference lookups</h3>
-        <button className="button secondary" disabled={!!editor}
+        {editable && <button className="button secondary" disabled={!!editor}
           onClick={() => { setError(""); setEditor({ type: "reference", from: null }); }}>
           <Plus size={15} /> New Lookup
-        </button>
+        </button>}
       </div>
       {editor?.type === "reference" && <ReferenceEditor reference={editor.from} busy={busy}
         save={(payload) => void save(payload)} close={() => { setError(""); setEditor(null); }} />}
-      {!library.references.length && <p className="empty-panel">Add a lookup to translate source values.</p>}
+      {!library.references.length && <p className="empty-panel">No reference lookups yet.</p>}
       {library.references.map((reference) => (
         <details className="panel release-card" key={reference.id}>
           <summary><strong>{versionLabel(reference)}</strong><span className="muted">{reference.entries.length} entries</span></summary>
@@ -270,8 +270,8 @@ export function MappingWorkbench({ featureId }: { featureId: string }) {
               ))}</tbody>
             </table>
           </div>
-          <button className="button secondary" disabled={!!editor}
-            onClick={() => setEditor({ type: "reference", from: reference })}>Create Lookup Version</button>
+          {editable && <button className="button secondary" disabled={!!editor}
+            onClick={() => setEditor({ type: "reference", from: reference })}>Create Lookup Version</button>}
         </details>
       ))}
     </section>

@@ -1,5 +1,6 @@
 import { Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
+import type { OperatorSession } from "./auth";
 import { api, type CodeLink } from "./model";
 
 type FileRecord = { path: string; sha256: string };
@@ -16,6 +17,13 @@ type Release = {
   version: string;
   manifest_sha256: string;
   approved_at: string | null;
+  authorization: {
+    submitter: { id: string; username: string };
+    submitted_at: string;
+    approver: { id: string; username: string } | null;
+    approved_manifest_sha256: string | null;
+    legacy_approved_at: string | null;
+  } | null;
   checks: Check[];
   manifest: {
     mapping?: { name: string; version: string } | null;
@@ -32,16 +40,19 @@ type Release = {
 
 const checkLabels = { passed: "Passed", failed: "Failed", error: "Error" };
 
-export function ReleasePanel({ featureId, revision, createRelease }: {
+export function ReleasePanel({ featureId, revision, session, createRelease }: {
   featureId: string;
   revision: number;
+  session: OperatorSession;
   createRelease: () => void;
 }) {
   const [releases, setReleases] = useState<Release[]>([]);
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [approving, setApproving] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const author = session.roles.includes("author");
+  const approver = session.roles.includes("approver");
 
   useEffect(() => {
     let active = true;
@@ -54,18 +65,19 @@ export function ReleasePanel({ featureId, revision, createRelease }: {
     return () => { active = false; };
   }, [featureId, revision, refresh]);
 
-  async function approve(release: Release) {
+  async function review(release: Release, action: "submit" | "approve") {
     setError("");
-    setApproving(true);
+    setSaving(true);
     try {
-      const reviewed = await api<Release>("/releases/" + release.id + "/approve", "POST", {
-        manifest_sha256: release.manifest_sha256,
-      });
+      const reviewed = await api<Release>(
+        "/releases/" + release.id + "/" + action, "POST",
+        action === "approve" ? { manifest_sha256: release.manifest_sha256 } : undefined,
+      );
       setReleases((items) => items.map((item) => item.id === reviewed.id ? reviewed : item));
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
-      setApproving(false);
+      setSaving(false);
     }
   }
 
@@ -75,71 +87,92 @@ export function ReleasePanel({ featureId, revision, createRelease }: {
         <h2 id="release-heading">Release candidates</h2>
         <div className="release-actions">
           <button className="icon-button" aria-label="Refresh verification history"
-            disabled={loading || approving} onClick={() => setRefresh((count) => count + 1)}>
+            disabled={loading || saving} onClick={() => setRefresh((count) => count + 1)}>
             <RefreshCw size={15} />
           </button>
-          <button className="button primary" onClick={createRelease}><Plus size={16} /> New Release</button>
+          {author && <button className="button primary" onClick={createRelease}><Plus size={16} /> New Release</button>}
         </div>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       {loading && <p className="muted" role="status">Loading releases…</p>}
       {!loading && !error && releases.length === 0 && (
-        <p className="empty-panel">Create a candidate to pin a Git commit and its verification files.</p>
+        <p className="empty-panel">No release candidates yet.</p>
       )}
-      {releases.map((release) => (
-        <details className="panel release-card" key={release.id}>
-          <summary>
-            <strong>{release.version}</strong>
-            <span className={"status " + (release.approved_at ? "status-complete" : "status-todo")}>
-              {release.approved_at ? "Approved for verification" : "Draft"}
-            </span>
-          </summary>
-          <dl className="manifest-files">
-            <dt>Git commit</dt><dd className="code">{release.manifest.commit_sha}</dd>
-            {release.manifest.mapping && (
-              <><dt>Mapping</dt><dd>{release.manifest.mapping.name} · {release.manifest.mapping.version}</dd></>
-            )}
-            {release.manifest.quality_policy && (
-              <><dt>Quality policy</dt><dd>{release.manifest.quality_policy.name} · {release.manifest.quality_policy.version}</dd></>
-            )}
-            <dt>Job</dt><dd className="code">{release.manifest.job.path}</dd>
-            <dt>Input</dt><dd className="code">{release.manifest.input_file.path}</dd>
-            <dt>Expected output</dt>
-            <dd>{release.manifest.expected_file.path} · {release.manifest.expected_rows} rows</dd>
-            <dt>Runtime image</dt><dd className="code">{release.manifest.image_id}</dd>
-            <dt>Manifest SHA-256</dt><dd className="code">{release.manifest_sha256}</dd>
-          </dl>
-          <details className="manifest-detail">
-            <summary>Review full manifest</summary>
-            <pre className="code">{JSON.stringify(release.manifest, null, 2)}</pre>
-          </details>
-          {release.approved_at ? (
-            <div className="verification-history">
-              <h3>Verification history</h3>
-              {release.checks.length === 0 && (
-                <p className="muted">Run the local verifier with this release ID.</p>
+      {releases.map((release) => {
+        const authorization = release.authorization;
+        const approved = authorization?.approver && release.approved_at
+          && authorization.approved_manifest_sha256 === release.manifest_sha256;
+        const priorApproval = authorization ? authorization.legacy_approved_at : release.approved_at;
+        return (
+          <details className="panel release-card" key={release.id}>
+            <summary>
+              <strong>{release.version}</strong>
+              <span className={"status " + (approved ? "status-complete" : "status-todo")}>
+                {approved ? "Approved for verification" : authorization ? "Awaiting approval" : "Needs submission"}
+              </span>
+            </summary>
+            <dl className="manifest-files">
+              <dt>Git commit</dt><dd className="code">{release.manifest.commit_sha}</dd>
+              {release.manifest.mapping && (
+                <><dt>Mapping</dt><dd>{release.manifest.mapping.name} · {release.manifest.mapping.version}</dd></>
               )}
-              <code className="git-digest">{release.id}</code>
-              {release.checks.map((check) => (
-                <div className="subtask item-heading" key={check.id}>
-                  <div>
-                    <p>{check.detail}</p>
-                    <p className="muted">
-                      {new Date(check.created_at).toLocaleString()}
-                      {check.actual_rows !== null && " · " + check.actual_rows + " rows"}
-                    </p>
+              {release.manifest.quality_policy && (
+                <><dt>Quality policy</dt><dd>{release.manifest.quality_policy.name} · {release.manifest.quality_policy.version}</dd></>
+              )}
+              <dt>Job</dt><dd className="code">{release.manifest.job.path}</dd>
+              <dt>Input</dt><dd className="code">{release.manifest.input_file.path}</dd>
+              <dt>Expected output</dt>
+              <dd>{release.manifest.expected_file.path} · {release.manifest.expected_rows} rows</dd>
+              <dt>Runtime image</dt><dd className="code">{release.manifest.image_id}</dd>
+              <dt>Manifest SHA-256</dt><dd className="code">{release.manifest_sha256}</dd>
+              {authorization && (
+                <><dt>Submitted by</dt><dd>{authorization.submitter.username} · {new Date(authorization.submitted_at).toLocaleString()}</dd></>
+              )}
+              {authorization?.approver && release.approved_at && (
+                <><dt>Approved by</dt><dd>{authorization.approver.username} · {new Date(release.approved_at).toLocaleString()}</dd></>
+              )}
+              {priorApproval && (
+                <><dt>Prior approval</dt><dd>{new Date(priorApproval).toLocaleString()}</dd></>
+              )}
+            </dl>
+            <details className="manifest-detail">
+              <summary>Review full manifest</summary>
+              <pre className="code">{JSON.stringify(release.manifest, null, 2)}</pre>
+            </details>
+            {!authorization && author && (
+              <button className="button secondary" disabled={saving || loading} onClick={() => void review(release, "submit")}>
+                Submit for Independent Approval
+              </button>
+            )}
+            {authorization && !authorization.approver && approver && authorization.submitter.id !== session.id && (
+              <button className="button secondary" disabled={saving || loading} onClick={() => void review(release, "approve")}>
+                Approve for Verification
+              </button>
+            )}
+            {(approved || release.checks.length > 0) && (
+              <div className="verification-history">
+                <h3>Verification history</h3>
+                {approved && release.checks.length === 0 && (
+                  <p className="muted">Run the local verifier with this release ID.</p>
+                )}
+                <code className="git-digest">{release.id}</code>
+                {release.checks.map((check) => (
+                  <div className="subtask item-heading" key={check.id}>
+                    <div>
+                      <p>{check.detail}</p>
+                      <p className="muted">
+                        {new Date(check.created_at).toLocaleString()}
+                        {check.actual_rows !== null && " · " + check.actual_rows + " rows"}
+                      </p>
+                    </div>
+                    <span className={"status status-" + check.outcome}>{checkLabels[check.outcome]}</span>
                   </div>
-                  <span className={"status status-" + check.outcome}>{checkLabels[check.outcome]}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <button className="button secondary" disabled={approving || loading} onClick={() => void approve(release)}>
-              Approve for Verification
-            </button>
-          )}
-        </details>
-      ))}
+                ))}
+              </div>
+            )}
+          </details>
+        );
+      })}
     </section>
   );
 }
