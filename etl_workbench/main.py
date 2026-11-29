@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import selectinload
 
 from etl_workbench import models as m
 from etl_workbench import schemas as s
@@ -26,20 +26,11 @@ from etl_workbench.quality_api import router as quality_router
 from etl_workbench.query_api import router as query_router
 from etl_workbench.releases import router as releases_router
 from etl_workbench.schedule_api import router as schedule_router
+from etl_workbench.sql_validation_api import router as sql_validation_router
+from etl_workbench.validation import stage_task, technical_requirements
 
 public_router = APIRouter(prefix="/api")
 router = APIRouter(prefix="/api")
-
-
-def stage_task(db: Session, feature_id: UUID, stage: m.ValidationStage) -> m.ValidationTask:
-    task = db.scalar(
-        select(m.ValidationTask)
-        .join(m.ValidationEpic)
-        .where(m.ValidationEpic.feature_id == feature_id, m.ValidationTask.stage == stage)
-    )
-    if task is None:
-        raise HTTPException(404, "Feature or validation task not found.")
-    return task
 
 
 def script_view(script: m.TestScript) -> s.ScriptView:
@@ -194,17 +185,7 @@ def update_validation_task(task_id: UUID, payload: s.TaskUpdate, db: Db):
 )
 def create_script(feature_id: UUID, payload: s.ScriptCreate, db: Db):
     task = stage_task(db, feature_id, m.ValidationStage.SCRIPT_EXECUTION)
-    requirements = db.scalars(
-        select(m.StorySubtask.id)
-        .join(m.Story)
-        .where(
-            m.Story.feature_id == feature_id,
-            m.StorySubtask.kind == m.SubtaskKind.TECHNICAL_REQUIREMENT,
-            m.StorySubtask.id.in_(payload.requirement_ids),
-        )
-    ).all()
-    if len(requirements) != len(payload.requirement_ids):
-        raise HTTPException(422, "Select technical requirements belonging to this feature.")
+    requirements = technical_requirements(db, feature_id, payload.requirement_ids)
     script = m.TestScript(
         task_id=task.id,
         title=payload.title,
@@ -296,6 +277,7 @@ def create_app(url: str | None = None, *, serve_web: bool = False) -> FastAPI:
         lakehouse_router,
         quality_router,
         query_router,
+        sql_validation_router,
         ingestion_router,
         schedule_router,
         execution_router,

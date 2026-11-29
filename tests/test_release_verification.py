@@ -260,7 +260,7 @@ def test_approved_pyspark_release_matches_csv_fixture(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    feature_id, _, _ = requirement
+    feature_id, technical_requirement, _ = requirement
     repo, sha = repository
     reference = create_reference_version(client, feature_id, "v1", "mx")
     mapping = create_country_mapping(client, feature_id, "v1", reference["id"])
@@ -469,6 +469,33 @@ def test_approved_pyspark_release_matches_csv_fixture(
     )
     assert sql_preview.status_code == 201, sql_preview.text
     assert sql_preview.json()["rows"] == [["MX", 1]]
+    path = f"/features/{feature_id}"
+    saved_count = create(
+        client,
+        path + "/queries",
+        {
+            "name": "Mapped output count",
+            "sql": "SELECT count(*) FROM snapshot WHERE country = 'MX'",
+        },
+    )
+    check = create(
+        client,
+        path + "/sql-checks",
+        {
+            "name": "One mapped customer",
+            "query_id": saved_count["id"],
+            "query_revision": saved_count["revision"],
+            "expected_count": 1,
+            "requirement_ids": [technical_requirement],
+        },
+    )
+    evidence = create(
+        client,
+        f"{path}/sql-checks/{check['id']}/runs",
+        {"snapshot": {"kind": "curated", "id": scheduled_run}},
+    )
+    assert evidence["outcome"] == "passed"
+    assert evidence["observed_count"] == 1
 
 
 def run_worker(*args):

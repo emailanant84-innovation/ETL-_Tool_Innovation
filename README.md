@@ -233,6 +233,16 @@ Authors can save named SQL queries for the feature and update them from the edit
 
 Previews support snapshots up to 256 columns and one million cells. A result returns up to 100 rows or 256 KiB, whichever comes first. Queries also have a time and execution-step budget. The workbench stores the preview metadata in history.
 
+## Run SQL checks for validation
+
+Save a query in **Queries** that returns exactly one nonnegative integer in one row. For example, count rows that violate a requirement and expect zero.
+
+In **Validation Epic → Script Execution → SQL validation**, select **New SQL Check**. Pin a saved query revision, set the expected count, and link the check to one or more technical requirements from the same feature. Edits to the saved query leave the pinned SQL intact.
+
+Select a check and a landed or successful curated snapshot, then choose **Run SQL Check**. An equal count passes and a different count fails. An execution error or invalid result shape records a blocked outcome. Evidence includes the outcome, count when available, operator, timestamp, and exact snapshot fingerprint. The check uses the same read-only SQL engine and execution limits as snapshot previews.
+
+A validator runs checks on demand. Script Plan continues to capture status and brief completion notes.
+
 ## Verify the application
 
 ```sh
@@ -249,4 +259,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone connects saved SQL checks to validation evidence.
+The next milestone runs requirement-linked Python and PySpark validation scripts in the workbench.

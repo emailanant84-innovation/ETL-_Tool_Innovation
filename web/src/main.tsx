@@ -31,6 +31,7 @@ import { DevelopmentPipeline } from "./pipeline";
 import { ProductionPipeline } from "./production";
 import { ScheduleWorkbench } from "./schedule";
 import { SnapshotQueries } from "./snapshot-queries";
+import { SqlValidation } from "./sql-validation";
 import { ReleasePanel } from "./releases";
 import {
   api,
@@ -491,6 +492,8 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
                             onClick={() => openForm({ type: "script" })}>
                             <Plus size={15} /> Add Test Script
                           </button>}
+                          <SqlValidation key={shown.id} featureId={shown.id} requirements={requirements} validator={validator}
+                            openRequirement={(id) => { setHighlight(id); setTab("delivery"); }} />
                         </>
                       )}
                       {task.stage === "script_findings" && (

@@ -331,3 +331,6 @@ pre.code { overflow: auto; padding: 12px; color: #d6ebe7; background: #15292f; b
 .query-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .query-columns { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; list-style: none; }
 .query-columns li { padding: 4px 8px; background: var(--paper); border: 1px solid var(--border); border-radius: 5px; overflow-wrap: anywhere; }
+
+.sql-validation { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 14px; }
+.sql-validation h5 { margin: 4px 0; }
