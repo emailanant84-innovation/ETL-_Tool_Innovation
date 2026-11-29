@@ -1,0 +1,255 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC
+from pathlib import Path
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from etl_workbench import models as m
+from etl_workbench import schemas as s
+from etl_workbench.database import build_engine, database_url, get_session
+
+router = APIRouter(prefix="/api")
+Db = Annotated[Session, Depends(get_session)]
+
+
+def require[T: m.Base](db: Session, model: type[T], item_id: UUID) -> T:
+    item = db.get(model, item_id)
+    if item is None:
+        raise HTTPException(404, "Work item not found.")
+    return item
+
+
+def stage_task(db: Session, feature_id: UUID, stage: m.ValidationStage) -> m.ValidationTask:
+    task = db.scalar(
+        select(m.ValidationTask)
+        .join(m.ValidationEpic)
+        .where(m.ValidationEpic.feature_id == feature_id, m.ValidationTask.stage == stage)
+    )
+    if task is None:
+        raise HTTPException(404, "Feature or validation task not found.")
+    return task
+
+
+def script_view(script: m.TestScript) -> s.ScriptView:
+    return s.ScriptView(
+        id=script.id,
+        title=script.title,
+        source=script.source,
+        requirement_ids=[link.requirement_id for link in script.links],
+    )
+
+
+def feature_view(feature: m.Feature) -> s.FeatureView:
+    tasks = feature.validation_epic.tasks
+    return s.FeatureView(
+        **s.WorkflowView.model_validate(feature).model_dump(),
+        stories=[s.StoryView.model_validate(story) for story in feature.stories],
+        validation_epic=s.ValidationEpicView.model_validate(feature.validation_epic),
+        scripts=[script_view(script) for task in tasks for script in task.scripts],
+        findings=[
+            s.FindingView.model_validate(finding) for task in tasks for finding in task.findings
+        ],
+    )
+
+
+@router.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@router.get("/features", response_model=list[s.WorkflowView])
+def list_features(db: Db):
+    return db.scalars(select(m.Feature).order_by(m.Feature.created_at, m.Feature.id)).all()
+
+
+@router.post("/features", status_code=201, response_model=s.FeatureView)
+def create_feature(payload: s.WorkItemCreate, db: Db):
+    feature = m.Feature(
+        **payload.model_dump(),
+        validation_epic=m.ValidationEpic(
+            tasks=[
+                m.ValidationTask(stage=stage, position=index)
+                for index, stage in enumerate(m.ValidationStage)
+            ],
+        ),
+    )
+    db.add(feature)
+    db.commit()
+    return feature_view(feature)
+
+
+@router.get("/features/{feature_id}", response_model=s.FeatureView)
+def get_feature(feature_id: UUID, db: Db):
+    epic = selectinload(m.Feature.validation_epic).selectinload(m.ValidationEpic.tasks)
+    feature = db.scalar(
+        select(m.Feature)
+        .where(m.Feature.id == feature_id)
+        .options(
+            selectinload(m.Feature.stories).selectinload(m.Story.subtasks),
+            epic.selectinload(m.ValidationTask.scripts).selectinload(m.TestScript.links),
+            epic.selectinload(m.ValidationTask.findings),
+        )
+    )
+    if feature is None:
+        raise HTTPException(404, "Feature not found.")
+    return feature_view(feature)
+
+
+@router.patch("/features/{feature_id}/status", response_model=s.WorkflowView)
+def update_feature(feature_id: UUID, payload: s.WorkflowUpdate, db: Db):
+    feature = require(db, m.Feature, feature_id)
+    feature.status = payload.status
+    db.commit()
+    return feature
+
+
+@router.post("/features/{feature_id}/stories", status_code=201, response_model=s.StoryView)
+def create_story(feature_id: UUID, payload: s.WorkItemCreate, db: Db):
+    require(db, m.Feature, feature_id)
+    story = m.Story(feature_id=feature_id, **payload.model_dump())
+    db.add(story)
+    db.commit()
+    return story
+
+
+@router.patch("/stories/{story_id}/status", response_model=s.WorkflowView)
+def update_story(story_id: UUID, payload: s.WorkflowUpdate, db: Db):
+    story = require(db, m.Story, story_id)
+    story.status = payload.status
+    db.commit()
+    return story
+
+
+@router.post("/stories/{story_id}/subtasks", status_code=201, response_model=s.SubtaskView)
+def create_subtask(story_id: UUID, payload: s.SubtaskCreate, db: Db):
+    require(db, m.Story, story_id)
+    subtask = m.StorySubtask(story_id=story_id, **payload.model_dump())
+    db.add(subtask)
+    db.commit()
+    return subtask
+
+
+@router.patch("/subtasks/{subtask_id}/status", response_model=s.SubtaskView)
+def update_subtask(subtask_id: UUID, payload: s.WorkflowUpdate, db: Db):
+    subtask = require(db, m.StorySubtask, subtask_id)
+    subtask.status = payload.status
+    db.commit()
+    return subtask
+
+
+@router.put("/features/{feature_id}/script-plan", response_model=s.ValidationTaskView)
+def update_script_plan(feature_id: UUID, payload: s.PlanUpdate, db: Db):
+    task = stage_task(db, feature_id, m.ValidationStage.SCRIPT_PLAN)
+    task.status = payload.status
+    task.completion_note = payload.completion_note
+    db.commit()
+    return task
+
+
+@router.patch("/validation-tasks/{task_id}/status", response_model=s.ValidationTaskView)
+def update_validation_task(task_id: UUID, payload: s.TaskUpdate, db: Db):
+    task = require(db, m.ValidationTask, task_id)
+    task.status = payload.status
+    db.commit()
+    return task
+
+
+@router.post("/features/{feature_id}/scripts", status_code=201, response_model=s.ScriptView)
+def create_script(feature_id: UUID, payload: s.ScriptCreate, db: Db):
+    task = stage_task(db, feature_id, m.ValidationStage.SCRIPT_EXECUTION)
+    requirements = db.scalars(
+        select(m.StorySubtask.id)
+        .join(m.Story)
+        .where(
+            m.Story.feature_id == feature_id,
+            m.StorySubtask.kind == m.SubtaskKind.TECHNICAL_REQUIREMENT,
+            m.StorySubtask.id.in_(payload.requirement_ids),
+        )
+    ).all()
+    if len(requirements) != len(payload.requirement_ids):
+        raise HTTPException(422, "Select technical requirements belonging to this feature.")
+    script = m.TestScript(
+        task_id=task.id,
+        title=payload.title,
+        source=payload.source,
+        links=[m.ScriptRequirementLink(requirement_id=item_id) for item_id in requirements],
+    )
+    db.add(script)
+    db.commit()
+    return script_view(script)
+
+
+@router.post("/features/{feature_id}/findings", status_code=201, response_model=s.FindingView)
+def create_finding(feature_id: UUID, payload: s.WorkItemCreate, db: Db):
+    task = stage_task(db, feature_id, m.ValidationStage.SCRIPT_FINDINGS)
+    finding = m.Finding(task_id=task.id, **payload.model_dump())
+    db.add(finding)
+    db.commit()
+    return finding
+
+
+@router.patch("/findings/{finding_id}/status", response_model=s.FindingView)
+def update_finding(finding_id: UUID, payload: s.TaskUpdate, db: Db):
+    finding = require(db, m.Finding, finding_id)
+    finding.status = payload.status
+    db.commit()
+    return finding
+
+
+def run_view(run: m.ScriptRun, script_title: str) -> s.RunView:
+    return s.RunView(
+        id=run.id,
+        script_id=run.script_id,
+        outcome=run.outcome,
+        notes=run.notes,
+        created_at=run.created_at if run.created_at.tzinfo else run.created_at.replace(tzinfo=UTC),
+        script_title=script_title,
+    )
+
+
+@router.post("/scripts/{script_id}/runs", status_code=201, response_model=s.RunView)
+def record_script_run(script_id: UUID, payload: s.RunCreate, db: Db):
+    script = require(db, m.TestScript, script_id)
+    run = m.ScriptRun(script_id=script_id, **payload.model_dump())
+    db.add(run)
+    db.commit()
+    return run_view(run, script.title)
+
+
+@router.get("/features/{feature_id}/runs", response_model=list[s.RunView])
+def list_script_runs(feature_id: UUID, db: Db):
+    task = stage_task(db, feature_id, m.ValidationStage.SCRIPT_EXECUTION)
+    runs = db.execute(
+        select(m.ScriptRun, m.TestScript.title)
+        .join(m.TestScript)
+        .where(m.TestScript.task_id == task.id)
+        .order_by(m.ScriptRun.created_at.desc(), m.ScriptRun.id)
+    )
+    return [run_view(run, title) for run, title in runs]
+
+
+def create_app(url: str | None = None, *, serve_web: bool = False) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        engine = build_engine(url or database_url())
+        app.state.engine = engine
+        try:
+            yield
+        finally:
+            engine.dispose()
+
+    app = FastAPI(title="Enterprise ETL Workbench", version="0.1.0", lifespan=lifespan)
+    app.include_router(router)
+    web_dist = Path(__file__).resolve().parents[1] / "web" / "dist"
+    if serve_web and web_dist.is_dir():
+        app.mount("/", StaticFiles(directory=web_dist, html=True), name="workbench")
+    return app
+
+
+app = create_app(serve_web=True)
