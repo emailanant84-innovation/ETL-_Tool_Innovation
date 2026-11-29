@@ -140,6 +140,7 @@ h4 { font-size: 14px; overflow-wrap: anywhere; }
 .status-in_review, .status-ready_for_validation { color: #684190; background: #f2ebfb; }
 .status-done, .status-complete, .status-passed { color: #226248; background: #e3f5eb; }
 .status-blocked, .status-failed { color: #8e3a30; background: #fdece8; }
+.status-warning { color: #745016; background: #fff2d8; }
 
 .plan-form, .dialog-form { display: grid; gap: 11px; }
 .plan-form { margin-top: 9px; }
@@ -227,6 +228,20 @@ pre.code { overflow: auto; padding: 12px; color: #d6ebe7; background: #15292f; b
 .preview-table table { width: 100%; border-collapse: collapse; text-align: left; }
 .preview-table th { position: sticky; top: 0; background: #f3f6f8; }
 .preview-table th, .preview-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); white-space: pre; }
+.run-flow { flex: 0 0 100%; margin-top: 8px; border-top: 1px solid var(--border); padding-top: 14px; }
+.run-stages { list-style: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; padding: 0; margin: 0; }
+.run-stages li { min-width: 0; position: relative; }
+.run-stages li:not(:last-child)::after { content: ""; position: absolute; width: 14px; right: -14px; top: 50%; border-top: 1px solid #9aafb5; }
+.run-stage { display: grid; align-content: start; justify-items: start; width: 100%; height: 100%; gap: 6px; padding: 9px; text-align: left; border: 1px solid var(--border); border-radius: 7px; background: var(--paper); overflow-wrap: anywhere; }
+.run-stage[aria-pressed="true"] { color: var(--accent-dark); background: var(--soft); border-color: var(--accent); }
+.run-stage .status { white-space: normal; }
+.run-flow .manifest-files { margin: 0; }
+@media (max-width: 760px) {
+  .run-stages { grid-template-columns: 1fr; gap: 10px; }
+  .run-stages li:not(:last-child)::after { width: 0; height: 10px; left: 17px; top: 100%; border-left: 1px solid #9aafb5; }
+  .run-stage { display: flex; align-items: center; }
+  .run-stage .status { margin-inline-start: auto; }
+}
 @media (max-width: 900px) { .pipeline-data { grid-template-columns: minmax(0, 1fr); } }
 .mapping-form, .mapping-field { display: grid; gap: 12px; min-width: 0; }
 .mapping-form select, .mapping-field select { max-width: 100%; padding: 7px; }

@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { TablePreview } from "./data-preview";
 import { ExecutionRequestList, useExecutionRequests } from "./execution-queue";
 import { api } from "./model";
+import { PipelineRunFlow } from "./pipeline-run-flow";
 
 export type Batch = { id: string; filename: string; sha256: string; row_count: number };
 export type PipelineRun = {
@@ -170,7 +171,7 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload 
               cancel={canUpload ? queue.cancel : undefined} />
           </section>
           <div className="section-heading"><h3>Pipeline runs</h3></div>
-          <PipelineRunList runs={pipeline.runs} openOutput={(id) => {
+          <PipelineRunList featureId={featureId} runs={pipeline.runs} openOutput={(id) => {
             setHistoricalRun(id);
             document.getElementById("curated-heading")?.scrollIntoView({ block: "start" });
           }} />
@@ -180,7 +181,8 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload 
   );
 }
 
-export function PipelineRunList({ runs, openOutput }: {
+export function PipelineRunList({ featureId, runs, openOutput }: {
+  featureId: string;
   runs: PipelineRun[];
   openOutput: (id: number) => void;
 }) {
@@ -208,9 +210,12 @@ export function PipelineRunList({ runs, openOutput }: {
           {run.finished_at && <><dt>Finished</dt><dd>{new Date(run.finished_at).toLocaleString()}</dd></>}
           {run.output_sha256 && <><dt>Output SHA-256</dt><dd className="code">{run.output_sha256}</dd></>}
         </dl>
-        {run.status === "succeeded" && (
-          <button className="button secondary" onClick={() => openOutput(run.id)}>View Curated Output</button>
-        )}
+        <div className="mapping-actions">
+          {run.status === "succeeded" && (
+            <button className="button secondary" onClick={() => openOutput(run.id)}>View Curated Output</button>
+          )}
+          <PipelineRunFlow featureId={featureId} runId={run.id} status={run.status} />
+        </div>
       </details>
     ))}
     </>

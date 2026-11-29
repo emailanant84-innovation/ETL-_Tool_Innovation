@@ -130,6 +130,14 @@ This development pipeline stores whole-batch snapshots in the application databa
 
 Mapping and reference versions belong to a feature. Each mapping emits ordered CSV text fields for the job’s input schema. Refreshing a lookup requires a new mapping and release to apply it to runs. Selecting Raw CSV input sends the input directly to the job.
 
+## Inspect the flow of a pipeline run
+
+In **Pipeline** or **Production**, expand a run and choose **Inspect Run Flow**. Select a stage to preview the rows and see its fingerprint. The flow follows the landed CSV, the exact mapped CSV handed to PySpark, the candidate rows, data quality results, and the curated output for that run.
+
+The **Quality Checks** stage shows rule severity and violation counts alongside the candidate. A blocking finding leaves the candidate available for inspection and keeps the prior successful publication current. Releases using raw CSV skip the mapping stage. Releases without a quality policy skip quality checks.
+
+Migration `0020` adds stage capture for new attempts. Mapped input is saved when an attempt finishes, including when Spark fails after receiving the mapped input. Earlier runs show saved raw and output snapshots where available and mark the uncaptured stages.
+
 ## Schedule pipelines
 
 Open **Schedule** in a feature and choose a verified release, a fixed source batch or **Latest landed batch**, and an interval in minutes. The first automatic request becomes due one interval after enabling the schedule. Higher priority requests dispatch first among work that is ready.

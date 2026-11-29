@@ -460,6 +460,13 @@ def test_approved_pyspark_release_matches_csv_fixture(
     assert scheduled_run != production_run["id"]
     assert client.get(production).json()["latest_published_run_id"] == scheduled_run
     assert client.get(f"/api/pipeline/runs/{scheduled_run}/output").json() == output
+    flow = f"/api/features/{feature_id}/pipeline/runs/{scheduled_run}/flow"
+    stages = {stage["stage"]: stage for stage in client.get(flow).json()["stages"]}
+    assert stages["mapping"]["status"] == "complete"
+    assert stages["mapping"]["sha256"] == sha256(b"customer_id,country\r\nC-007,mx\r\n")
+    assert stages["quality"]["status"] == "warning"
+    assert client.get(flow + "/mapping/preview").json()["rows"] == [["C-007", "mx"]]
+    assert client.get(flow + "/publication/preview").json() == output
     sql_preview = client.post(
         f"/api/features/{feature_id}/query-runs",
         json={
