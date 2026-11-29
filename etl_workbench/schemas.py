@@ -21,6 +21,7 @@ from etl_workbench.models import (
     VerificationOutcome,
     WorkflowStatus,
 )
+from etl_workbench.quality_spec import QualityPolicySnapshot
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=5000)]
@@ -171,6 +172,7 @@ class CodeExcerpt(CodeLinkView):
 
 
 class ReleaseCreate(Input):
+    quality_policy_id: UUID | None = None
     mapping_id: UUID | None = None
     version: ReleaseVersion
     commit_sha: GitCommit
@@ -197,6 +199,7 @@ class RequirementSnapshot(Input):
 
 
 class ReleaseManifest(Input):
+    quality_policy: QualityPolicySnapshot | None = None
     mapping: MappingSnapshot | None = None
     feature_id: UUID
     version: ReleaseVersion

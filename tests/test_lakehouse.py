@@ -8,10 +8,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from test_release_verification import (
+    approved_quality_release,
     create,
+    create_quality_policy,
     run_batch,
     upload_csv,
-    verified_candidate,
 )
 from test_release_verification import repository as repository
 
@@ -35,7 +36,22 @@ def test_iceberg_archive_preserves_lineage_history_and_recovers_unrecorded_commi
     root = tmp_path / "lakehouse"
     monkeypatch.setenv("ETL_LAKEHOUSE_DIR", str(root))
     store = IcebergStore(root)
-    release = verified_candidate(client, feature, repo, commit, monkeypatch)
+    policy = create_quality_policy(
+        client,
+        feature,
+        [
+            {
+                "key": "country",
+                "title": "Country check",
+                "kind": "allowed_values",
+                "column": "country",
+                "severity": "warning",
+                "allowed_values": ["GB", "IN"],
+            },
+        ],
+    )
+    release, passed = approved_quality_release(client, feature, repo, commit, policy, monkeypatch)
+    assert passed == "passed"
     original = "customer_id,country\r\n C-001 ,ca\r\n"
     first = upload_csv(client, feature, original)
     second = upload_csv(client, feature, "customer_id,country,segment\nC-002,in,retail\n")
@@ -97,6 +113,10 @@ def test_iceberg_archive_preserves_lineage_history_and_recovers_unrecorded_commi
     assert curated[run.id]["release_id"] == release["id"]
     assert curated[run.id]["git_commit"] == commit
     assert curated[empty.id]["input_dataset_id"] == raw[second["id"]]["id"]
+    quality = client.get(f"/api/features/{feature}/quality/results").json()
+    finding = next(row for row in quality if row["pipeline_run_id"] == run.id)
+    assert finding["raw_dataset_id"] == raw[first["id"]]["id"]
+    assert finding["curated_dataset_id"] == curated[run.id]["id"]
 
     with store.writer() as catalog:
         physical = catalog.load_table(raw_name)

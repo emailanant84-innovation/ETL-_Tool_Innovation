@@ -359,3 +359,43 @@ class LakehouseDataset(Item, Base):
     data_sha256: Mapped[str] = mapped_column(String(64))
     row_count: Mapped[int]
     columns: Mapped[list[str]] = mapped_column(JSON)
+
+
+class QualityPolicyVersion(Item, Base):
+    __tablename__ = "quality_policy_versions"
+    __table_args__ = (
+        UniqueConstraint("feature_id", "name", "version", name="uq_feature_quality_policy_version"),
+    )
+
+    feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    version: Mapped[str] = mapped_column(String(48))
+    evaluator_sha256: Mapped[str] = mapped_column(String(64))
+    rules: Mapped[list[dict]] = mapped_column(JSON)
+
+
+class FindingState(StrEnum):
+    OPEN = "open"
+    IN_PROGRESS = "in_progress"
+    RESOLVED = "resolved"
+
+
+class QualityResult(Item, Base):
+    __tablename__ = "quality_results"
+    __table_args__ = (UniqueConstraint("pipeline_run_id", "rule_key", name="uq_run_quality_rule"),)
+
+    pipeline_run_id: Mapped[int] = mapped_column(ForeignKey("pipeline_runs.id"), index=True)
+    rule_key: Mapped[str] = mapped_column(String(64))
+    rule_title: Mapped[str] = mapped_column(String(120))
+    severity: Mapped[str] = mapped_column(String(8))
+    requirement_id: Mapped[UUID | None] = mapped_column(ForeignKey("story_subtasks.id"))
+    violations: Mapped[int]
+    sample_rows: Mapped[list[int]] = mapped_column(JSON)
+    detail: Mapped[str] = mapped_column(String(200))
+    finding_state: Mapped[FindingState | None] = mapped_column(
+        DatabaseEnum(FindingState, native_enum=False, create_constraint=True),
+    )
+    assignee: Mapped[str] = mapped_column(String(120), default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    revision: Mapped[int] = mapped_column(default=0)
+    run: Mapped["PipelineRun"] = relationship()

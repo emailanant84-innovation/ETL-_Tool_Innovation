@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { useEffect, useRef, type FormEvent } from "react";
-import { ReleaseMappingSelect } from "./mapping-select";
+import { ReleaseVersionSelect } from "./mapping-select";
 import { outcomes, subtaskKinds, type Requirement } from "./model";
 
 export type FormSpec =
@@ -82,7 +82,8 @@ export function WorkForm({
               <input name="version" required maxLength={48} placeholder="0.2.0" autoFocus />
             </label>
             <GitCommitInput />
-            {featureId && <ReleaseMappingSelect featureId={featureId} />}
+            {featureId && <><ReleaseVersionSelect featureId={featureId} kind="mapping" />
+              <ReleaseVersionSelect featureId={featureId} kind="quality" /></>}
             <label>
               PySpark job path
               <input name="job_path" required maxLength={512} placeholder="examples/normalize_customers.py" />

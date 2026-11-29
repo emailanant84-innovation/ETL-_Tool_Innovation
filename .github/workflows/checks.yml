@@ -46,7 +46,7 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
-      - name: Schedule and run the mapped example on Spark
+      - name: Run the mapped example and check quality findings on Spark
         run: |
           docker pull spark:4.3.0-python3
           export ETL_TEST_SPARK_IMAGE_ID="$(docker image inspect --format '{{.Id}}' spark:4.3.0-python3)"

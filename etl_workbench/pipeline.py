@@ -13,6 +13,7 @@ from etl_workbench import verify_release
 from etl_workbench.database import build_engine, database_url
 from etl_workbench.git_source import GitSource, GitUnavailable, configured_git_source, sha256
 from etl_workbench.mapping_engine import parse_csv, prepare_input
+from etl_workbench.quality_engine import blocking_failures, evaluate_quality
 from etl_workbench.release_contract import fingerprint_rows
 from etl_workbench.schemas import ReleaseManifest, as_utc
 
@@ -117,6 +118,7 @@ def execute_run(
         with verify_release.prepared_job(git, manifest, source) as directory:
             output = verify_release.container_rows(directory, manifest.image_id)
         fingerprint = fingerprint_rows(output)
+        quality_results = evaluate_quality(output, manifest.quality_policy)
         if datetime.now(UTC) >= started_at + RUN_WINDOW:
             raise verify_release.VerificationError("The run expired before publication.")
     except (GitUnavailable, OSError, ValueError, verify_release.VerificationError) as exc:
@@ -131,8 +133,29 @@ def execute_run(
         db.commit()
         raise
     else:
-        run.status = m.PipelineStatus.SUCCEEDED
-        run.detail = "Curated snapshot created."
+        blocks = blocking_failures(quality_results)
+        if blocks:
+            run.status = m.PipelineStatus.FAILED
+            run.detail = f"Publication blocked by {blocks} data quality check(s)."
+        else:
+            run.status = m.PipelineStatus.SUCCEEDED
+            run.detail = "Curated snapshot created."
+        db.add_all(
+            [
+                m.QualityResult(
+                    pipeline_run_id=run.id,
+                    rule_key=result.rule.key,
+                    rule_title=result.rule.title,
+                    severity=result.rule.severity,
+                    requirement_id=result.rule.requirement_id,
+                    violations=result.violations,
+                    sample_rows=result.sample_rows,
+                    detail=result.detail,
+                    finding_state=m.FindingState.OPEN if result.violations else None,
+                )
+                for result in quality_results
+            ]
+        )
         run.output = output
         run.output_rows = fingerprint.count
         run.output_sha256 = fingerprint.sha256

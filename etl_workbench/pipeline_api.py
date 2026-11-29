@@ -173,11 +173,15 @@ def curated_preview(run_id: int, db: Db):
         raise HTTPException(404, "Pipeline run not found.")
     if run.status != m.PipelineStatus.SUCCEEDED or run.output is None:
         raise HTTPException(409, "Curated output is available for successful runs.")
-    columns = list(dict.fromkeys(key for row in run.output for key in row))
+    return rows_preview(run.output)
+
+
+def rows_preview(rows: list[dict]) -> Preview:
+    columns = list(dict.fromkeys(key for row in rows for key in row))
     preview_columns = columns[:PREVIEW_COLUMNS]
     return Preview(
         columns=preview_columns,
-        rows=[[row.get(column) for column in preview_columns] for row in run.output[:PREVIEW_ROWS]],
+        rows=[[row.get(column) for column in preview_columns] for row in rows[:PREVIEW_ROWS]],
         total_columns=len(columns),
-        total_rows=len(run.output),
+        total_rows=len(rows),
     )

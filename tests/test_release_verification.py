@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -199,7 +200,27 @@ def test_approved_pyspark_release_matches_csv_fixture(
     repo, sha = repository
     reference = create_reference_version(client, feature_id, "v1", "mx")
     mapping = create_country_mapping(client, feature_id, "v1", reference["id"])
-    candidate = create_candidate(client, feature_id, sha, mapping_id=mapping["id"])
+    policy = create_quality_policy(
+        client,
+        feature_id,
+        [
+            {
+                "key": "expected-country",
+                "title": "Expected country",
+                "kind": "allowed_values",
+                "column": "country",
+                "severity": "warning",
+                "allowed_values": ["GB", "IN"],
+            },
+        ],
+    )
+    candidate = create_candidate(
+        client,
+        feature_id,
+        sha,
+        mapping_id=mapping["id"],
+        quality_policy_id=policy["id"],
+    )
     approval = approve(client, candidate)
     with Session(client.app.state.engine) as db:
         release = db.get(models.Release, UUID(approval["id"]))
@@ -240,6 +261,13 @@ def test_approved_pyspark_release_matches_csv_fixture(
 
     preview = client.get(f"/api/mappings/{mapping['id']}/preview", params={"batch_id": batch["id"]})
     assert preview.json()["rows"][0] == ["C-007", "mx"]
+
+    findings = client.get(f"/api/features/{feature_id}/quality/results").json()
+    assert len(findings) == 1
+    assert findings[0]["severity"] == "warning"
+    assert findings[0]["finding_state"] == "open"
+    assert findings[0]["pipeline_run_id"] == run["id"]
+    assert findings[0]["sample_rows"] == [1]
 
 
 def upload_csv(client: TestClient, feature_id: str, csv: str) -> dict:
@@ -619,3 +647,147 @@ def test_schedule_priority_pause_and_cancel_apply_to_queued_work(
     assert create(client, low_path + "/queue", {})["automatic"] is False
     resumed = client.patch("/api" + low_path + "/state", json={"enabled": True}).json()
     assert resumed["next_due_at"]
+
+
+def create_quality_policy(client: TestClient, feature_id: str, rules: list[dict], version="v1"):
+    return create(
+        client,
+        f"/features/{feature_id}/quality/policies",
+        {"name": "Customer quality", "version": version, "rules": rules},
+    )
+
+
+def approved_quality_release(client, feature_id, repo, sha, policy, monkeypatch, **kwargs):
+    release = approve(
+        client,
+        create_candidate(client, feature_id, sha, quality_policy_id=policy["id"], **kwargs),
+    )
+    expected = [json.loads(line) for line in (repo / EXPECTED).read_text().splitlines()]
+    monkeypatch.setattr(verify_release, "container_rows", lambda *_: expected)
+    with Session(client.app.state.engine) as db:
+        check = verify_release.verify(
+            db, db.get(models.Release, UUID(release["id"])), GitSource(repo)
+        )
+        return release, check.outcome
+
+
+def test_quality_blocks_publication_and_retains_candidate_evidence(
+    client: TestClient,
+    repository: tuple[Path, str],
+    requirement: tuple[str, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    feature, req_id, _ = requirement
+    repo, sha = repository
+    policy = create_quality_policy(
+        client,
+        feature,
+        [
+            {
+                "key": "customer-id",
+                "title": "Customer identifier",
+                "kind": "required",
+                "column": "customer_id",
+                "requirement_id": req_id,
+            },
+            {
+                "key": "country",
+                "title": "Expected country",
+                "kind": "allowed_values",
+                "column": "country",
+                "severity": "warning",
+                "allowed_values": ["GB", "IN"],
+            },
+        ],
+    )
+    release, passed = approved_quality_release(client, feature, repo, sha, policy, monkeypatch)
+    assert passed == "passed"
+    assert release["manifest"]["quality_policy"] == policy
+    assert sha256(canonical_json(release["manifest"])) == release["manifest_sha256"]
+    create_quality_policy(
+        client,
+        feature,
+        [
+            {"key": "new-rule", "title": "Three rows", "kind": "min_rows", "minimum": 3},
+        ],
+        version="v2",
+    )
+    batch = upload_csv(client, feature, "customer_id,country\nC-001,gb\n")
+
+    monkeypatch.setattr(
+        verify_release,
+        "container_rows",
+        lambda *_: [{"customer_id": "C-001", "country": "ZZ"}],
+    )
+    published = run_batch(client, release["id"], batch["id"], repo)
+    assert published.status == "succeeded"
+
+    monkeypatch.setattr(
+        verify_release,
+        "container_rows",
+        lambda *_: [{"customer_id": " ", "country": "GB"}],
+    )
+    blocked = run_batch(client, release["id"], batch["id"], repo)
+    assert blocked.status == "failed"
+    assert "Publication blocked" in blocked.detail
+
+    base = f"/api/features/{feature}"
+    pipeline_state = client.get(base + "/pipeline").json()
+    assert pipeline_state["latest_published_run_id"] == published.id
+    assert client.get(f"/api/pipeline/runs/{blocked.id}/output").status_code == 409
+    results = client.get(base + "/quality/results").json()
+    assert len(results) == 4
+    finding = next(
+        item for item in results if item["pipeline_run_id"] == blocked.id and item["violations"]
+    )
+    assert finding["severity"] == "blocking"
+    assert finding["policy_version"] == "v1"
+    assert finding["raw_batch_id"] == batch["id"]
+    assert finding["output_sha256"] == blocked.output_sha256
+    assert finding["requirement_id"] == req_id
+    assert finding["finding_state"] == "open"
+    assert finding["sample_rows"] == [1]
+    path = f"/api/quality/results/{finding['id']}"
+    evidence = client.get(path + "/evidence").json()
+    assert evidence["rows"] == [[" ", "GB"]]
+    assert (
+        client.patch(
+            path + "/triage",
+            json={
+                "finding_state": "resolved",
+                "revision": 0,
+            },
+        ).status_code
+        == 422
+    )
+    update = {
+        "finding_state": "resolved",
+        "revision": 0,
+        "assignee": "Data team",
+        "note": "Fixed source.",
+    }
+    result = client.patch(path + "/triage", json=update)
+    assert result.status_code == 200, result.text
+    assert result.json()["revision"] == 1
+    assert result.json()["finding_state"] == "resolved"
+    assert client.patch(path + "/triage", json=update).status_code == 409
+
+
+def test_blocking_fixture_rule_makes_release_ineligible(
+    client: TestClient,
+    repository: tuple[Path, str],
+    requirement: tuple[str, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    feature, _, _ = requirement
+    repo, sha = repository
+    policy = create_quality_policy(
+        client,
+        feature,
+        [
+            {"key": "row-count", "title": "Three rows", "kind": "min_rows", "minimum": 3},
+        ],
+    )
+    _, outcome = approved_quality_release(client, feature, repo, sha, policy, monkeypatch)
+    assert outcome == "failed"
+    assert client.get(f"/api/features/{feature}/pipeline").json()["eligible_releases"] == []

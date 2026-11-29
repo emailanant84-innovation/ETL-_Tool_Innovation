@@ -19,6 +19,7 @@ from etl_workbench.git_source import (
 )
 from etl_workbench.mapping_engine import prepare_input
 from etl_workbench.mappings import feature_mapping
+from etl_workbench.quality_api import feature_policy
 from etl_workbench.release_contract import HARNESS, canonical_json, fingerprint_fixture
 
 router = APIRouter(prefix="/api", tags=["Git traceability and releases"])
@@ -102,6 +103,11 @@ def create_release(feature_id: UUID, payload: s.ReleaseCreate, db: Db, git: Git)
     ):
         raise HTTPException(422, "Choose a Python job, CSV input, and JSONL expected output.")
     mapping = feature_mapping(db, feature_id, payload.mapping_id) if payload.mapping_id else None
+    policy = (
+        feature_policy(db, feature_id, payload.quality_policy_id)
+        if payload.quality_policy_id
+        else None
+    )
     try:
         job, job_data = source_file(git, payload.commit_sha, payload.job_path)
         compile(job_data, payload.job_path, "exec")
@@ -126,6 +132,7 @@ def create_release(feature_id: UUID, payload: s.ReleaseCreate, db: Db, git: Git)
     ).all()
     manifest = s.ReleaseManifest(
         mapping=mapping,
+        quality_policy=policy,
         feature_id=feature_id,
         version=payload.version,
         commit_sha=payload.commit_sha,
@@ -152,6 +159,8 @@ def create_release(feature_id: UUID, payload: s.ReleaseCreate, db: Db, git: Git)
     ).model_dump(mode="json")
     if mapping is None:
         manifest.pop("mapping")
+    if policy is None:
+        manifest.pop("quality_policy")
 
     release = m.Release(
         feature_id=feature_id,
