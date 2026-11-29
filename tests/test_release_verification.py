@@ -257,9 +257,11 @@ def test_approved_pyspark_release_matches_csv_fixture(
     repository: tuple[Path, str],
     requirement: tuple[str, str, str],
     postgres_feed,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     feature_id, _, _ = requirement
-    _, sha = repository
+    repo, sha = repository
     reference = create_reference_version(client, feature_id, "v1", "mx")
     mapping = create_country_mapping(client, feature_id, "v1", reference["id"])
     policy = create_quality_policy(
@@ -393,6 +395,23 @@ def test_approved_pyspark_release_matches_csv_fixture(
     assert findings[0]["finding_state"] == "open"
     assert findings[0]["pipeline_run_id"] == run["id"]
     assert findings[0]["sample_rows"] == [1]
+
+    remote = tmp_path / "review.git"
+    git(repo, "init", "--bare", "--initial-branch=integration", str(remote))
+    git(repo, "remote", "add", "release-review", str(remote))
+    git(repo, "push", "release-review", f"{sha}:refs/heads/integration")
+    monkeypatch.setenv("ETL_GIT_REVIEW_REMOTE", "release-review")
+    monkeypatch.setenv("ETL_GIT_REVIEW_TARGET", "integration")
+    delivery = f"/api/releases/{approval['id']}/delivery"
+    published = client.post(delivery + "/review")
+    assert published.status_code == 200, published.text
+    head = saved["head"]
+    git(repo, "push", "release-review", f"{head}:refs/heads/integration")
+    promoted = client.post(delivery + "/promote")
+    assert promoted.status_code == 200, promoted.text
+    promotion = promoted.json()["promotion"]
+    assert promotion["verification_id"] == check_id
+    assert git(remote, "rev-parse", f"refs/tags/{promotion['tag']}^{{}}") == head
 
 
 def run_worker():

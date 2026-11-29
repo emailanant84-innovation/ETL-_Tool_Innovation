@@ -37,9 +37,9 @@ All signed-in users can read the workspace. The server checks roles for changes.
 | Role | Workspace permissions |
 | --- | --- |
 | `viewer` | Read features, evidence, and pipeline data |
-| `author` | Edit delivery work and create code drafts, code links, mappings, lookup versions, quality policies, and release candidates |
+| `author` | Edit delivery work, create drafts, code links, mappings, lookup versions, quality policies, and release candidates, and publish review branches |
 | `validator` | Manage validation and script evidence, triage quality findings, review held deliveries, and queue or cancel fixture checks |
-| `operator` | Configure ingestion, land batches, manage schedules, and submit or cancel queued runs |
+| `operator` | Configure ingestion, land batches, manage schedules, submit or cancel queued runs, and promote reviewed releases |
 | `approver` | Approve release manifests submitted by a different account |
 
 Repeat `--role` to assign multiple roles to one account. Use `python -m etl_workbench.operators rotate <username>` to issue a replacement token or `disable <username>` to revoke access. Both commands revoke browser sessions. Browser sessions last eight hours. Serve shared deployments over HTTPS so that browser session cookies are marked Secure.
@@ -77,6 +77,25 @@ uv run --locked python -m etl_workbench.worker
 The worker processes fixture checks, manual batches, and scheduled runs. Use `--once` to process at most one ready request. The queue keeps requester, timestamps, status, and the linked check or run. Identical outstanding manual requests reuse one queue entry. Use **Cancel Request** while a request is queued. An interrupted request can be submitted again after its execution window expires.
 
 A verification job defines `transform(spark, source_path)` and returns a Spark DataFrame. The verifier launches the approved single-file job with its CSV input, no network, read-only mounts, and bounded resources. It compares the returned JSON rows to the approved expected fixture, ignoring row order and retaining duplicate counts. Verification files are limited to 1 MiB each and fixture output to 10,000 rows. Use reviewed code and synthetic fixtures in this local workflow.
+
+## Review and promote releases
+
+Configure one named Git remote in the API checkout or bare repository. Give the API host Git read access and permission to create review branches and production tags. Use the host's Git credential helper or SSH identity.
+
+```sh
+git -C "$ETL_GIT_REPOSITORY" remote add release-host git@git.example.org:team/pipelines.git
+export ETL_GIT_REVIEW_REMOTE=release-host
+export ETL_GIT_REVIEW_TARGET=main
+export ETL_GIT_REVIEW_WEB_URL=https://git.example.org/team/pipelines
+```
+
+`ETL_GIT_REVIEW_TARGET` defaults to `main`. Set branch protection and required reviews on that branch in the Git host. The optional web URL enables a link to the host's comparison page.
+
+1. Open **Remote review and production** on a release and select **Publish Review Branch**. The remote branch `workbench/review/<release-id>` points to the release's exact Git commit.
+2. Review and merge that branch on the Git host. Use a merge strategy that preserves the release commit as an ancestor of the target. A squash or rebase that replaces the commit SHA requires a new release for the rewritten commit.
+3. After independent workbench approval and passing fixture verification, an operator selects **Check Review and Promote**. The workbench checks the remote target and creates the annotated tag `workbench/production/<release-id>` at the original release commit.
+
+The production tag carries the manifest fingerprint, qualifying fixture check, and reviewed target tip. The workbench records the publisher, promoter, and timestamps. The app creates refs once and retries use the original evidence. Protect the production tag namespace on the Git host and configure deployment automation to consume those tags.
 
 ## Run a development batch
 
@@ -196,4 +215,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone connects Git-backed drafts to remote code review and release promotion.
+The next milestone adds a production execution profile that selects promoted releases and records deployments.

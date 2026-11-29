@@ -14,6 +14,7 @@ from etl_workbench import schemas as s
 from etl_workbench.auth import AUTHENTICATED, AUTHOR, VALIDATOR
 from etl_workbench.auth import router as auth_router
 from etl_workbench.database import Db, build_engine, database_url, require
+from etl_workbench.delivery_api import router as delivery_router
 from etl_workbench.drafts_api import router as drafts_router
 from etl_workbench.execution_api import router as execution_router
 from etl_workbench.ingestion_api import router as ingestion_router
@@ -295,6 +296,7 @@ def create_app(url: str | None = None, *, serve_web: bool = False) -> FastAPI:
         schedule_router,
         execution_router,
         drafts_router,
+        delivery_router,
     ):
         app.include_router(protected, dependencies=[AUTHENTICATED])
     web_dist = Path(__file__).resolve().parents[1] / "web" / "dist"

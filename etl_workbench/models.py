@@ -573,3 +573,35 @@ class CodeDraft(Item, Base):
     base_commit: Mapped[str] = mapped_column(String(64))
     created_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
     creator: Mapped["OperatorAccount"] = relationship()
+
+
+class ReleaseReview(Base):
+    __tablename__ = "release_reviews"
+
+    release_id: Mapped[UUID] = mapped_column(ForeignKey("releases.id"), primary_key=True)
+    remote_fingerprint: Mapped[str] = mapped_column(String(64))
+    target_branch: Mapped[str] = mapped_column(String(255))
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    publisher_id: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    publisher: Mapped["OperatorAccount"] = relationship()
+
+
+class ReleasePromotion(Base):
+    __tablename__ = "release_promotions"
+    __table_args__ = (
+        CheckConstraint(
+            "(tag_sha IS NULL) = (promoted_at IS NULL)", name="ck_promotion_completion"
+        ),
+    )
+
+    release_id: Mapped[UUID] = mapped_column(
+        ForeignKey("release_reviews.release_id"), primary_key=True
+    )
+    verification_id: Mapped[UUID] = mapped_column(ForeignKey("release_checks.id"))
+    review_tip_sha: Mapped[str] = mapped_column(String(64))
+    promoter_id: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    tag_sha: Mapped[str | None] = mapped_column(String(64))
+    promoted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    promoter: Mapped["OperatorAccount"] = relationship()

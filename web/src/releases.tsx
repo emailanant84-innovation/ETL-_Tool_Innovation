@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { OperatorSession } from "./auth";
 import { ExecutionRequestList, useExecutionRequests } from "./execution-queue";
 import { api, type CodeLink } from "./model";
+import { ReleaseDelivery } from "./release-delivery";
 
 type FileRecord = { path: string; sha256: string };
 type Check = {
@@ -56,6 +57,7 @@ export function ReleasePanel({ featureId, revision, session, createRelease }: {
   const author = session.roles.includes("author");
   const approver = session.roles.includes("approver");
   const validator = session.roles.includes("validator");
+  const operator = session.roles.includes("operator");
 
   useEffect(() => {
     let active = true;
@@ -186,6 +188,8 @@ export function ReleasePanel({ featureId, revision, session, createRelease }: {
                 ))}
               </div>
             )}
+            <ReleaseDelivery releaseId={release.id} canPublish={author} canPromote={operator}
+              verified={Boolean(approved) && release.checks.some((check) => check.outcome === "passed")} />
           </details>
         );
       })}
