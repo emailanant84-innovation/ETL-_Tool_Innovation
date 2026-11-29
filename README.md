@@ -216,6 +216,23 @@ Each upsert carries a full text row. The worker applies changes in delivery orde
 
 Header changes use the existing review queue. Carried-forward rows retain common columns, use blank values for newly added columns, and drop removed columns in the candidate snapshot. Review approval advances the checkpoint. Rejected deliveries can be corrected at the same source position. Source JSON and each materialized CSV are limited to 1 MiB.
 
+## Query landed and curated snapshots
+
+Open **Queries** in a feature and select a landed batch or a successful curated run, including production output. Expand **Snapshot columns** to see the SQL column names. Columns that differ only in case receive distinct aliases so both can be queried.
+
+```sql
+SELECT country, count(*) AS row_count
+FROM snapshot
+GROUP BY country
+ORDER BY country
+```
+
+The workbench materializes one snapshot in an isolated SQLite database and runs a single read-only statement. Queries support filters, aggregations, nonrecursive CTEs, and selected SQLite functions. Landed CSV values are text. Curated values retain their scalar types, and nested values are available as JSON text.
+
+Authors can save named SQL queries for the feature and update them from the editor. The editor detects concurrent updates. Any signed-in user can run a preview. Query history shows the executed SQL, actor, selected snapshot and fingerprint, and returned row count. Select **Load Query and Snapshot** to reproduce a preview.
+
+Previews support snapshots up to 256 columns and one million cells. A result returns up to 100 rows or 256 KiB, whichever comes first. Queries also have a time and execution-step budget. The workbench stores the preview metadata in history.
+
 ## Verify the application
 
 ```sh
@@ -232,4 +249,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone adds a query workspace for landed and curated datasets.
+The next milestone connects saved SQL checks to validation evidence.

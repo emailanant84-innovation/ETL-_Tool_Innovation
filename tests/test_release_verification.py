@@ -460,6 +460,15 @@ def test_approved_pyspark_release_matches_csv_fixture(
     assert scheduled_run != production_run["id"]
     assert client.get(production).json()["latest_published_run_id"] == scheduled_run
     assert client.get(f"/api/pipeline/runs/{scheduled_run}/output").json() == output
+    sql_preview = client.post(
+        f"/api/features/{feature_id}/query-runs",
+        json={
+            "snapshot": {"kind": "curated", "id": scheduled_run},
+            "sql": "SELECT country, count(*) AS n FROM snapshot GROUP BY country",
+        },
+    )
+    assert sql_preview.status_code == 201, sql_preview.text
+    assert sql_preview.json()["rows"] == [["MX", 1]]
 
 
 def run_worker(*args):

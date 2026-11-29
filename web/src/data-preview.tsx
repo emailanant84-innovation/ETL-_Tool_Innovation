@@ -29,18 +29,24 @@ export function TablePreview({ path, label }: { path: string; label: string }) {
       <p className="muted preview-count">
         {preview.rows.length} of {preview.total_rows} rows · {preview.columns.length} of {preview.total_columns} columns
       </p>
-      <div className="preview-table" tabIndex={0} aria-label={label + " table"}>
-        <table aria-label={label}>
-          <thead><tr>{preview.columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
-          <tbody>
-            {preview.rows.map((row, index) => (
-              <tr key={index}>{row.map((cell, position) => (
-                <td key={preview.columns[position]}>{displayCell(cell)}</td>
-              ))}</tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <RowsTable columns={preview.columns} rows={preview.rows} label={label} />
     </>
+  );
+}
+
+export function RowsTable({ columns, rows, label }: { columns: string[]; rows: unknown[][]; label: string }) {
+  return (
+    <div className="preview-table" tabIndex={0} aria-label={label + " table"}>
+      <table aria-label={label}>
+        <thead><tr>{columns.map((column, index) => <th key={index} scope="col">{column}</th>)}</tr></thead>
+        <tbody>
+          {rows.map((row, index) => (
+            <tr key={index}>{row.map((cell, position) => (
+              <td key={position}>{displayCell(cell)}</td>
+            ))}</tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

@@ -30,6 +30,7 @@ import { QualityWorkbench } from "./quality";
 import { DevelopmentPipeline } from "./pipeline";
 import { ProductionPipeline } from "./production";
 import { ScheduleWorkbench } from "./schedule";
+import { SnapshotQueries } from "./snapshot-queries";
 import { ReleasePanel } from "./releases";
 import {
   api,
@@ -61,6 +62,7 @@ const tabs = [
   { id: "schedule", label: "Schedule", icon: CalendarClock },
   { id: "lakehouse", label: "Lakehouse", icon: Database },
   { id: "quality", label: "Data Quality", icon: ShieldCheck },
+  { id: "queries", label: "Queries", icon: Database },
   { id: "mappings", label: "Mappings", icon: ListFilter },
 ] as const;
 type Tab = (typeof tabs)[number]["id"];
@@ -534,6 +536,7 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
               {tab === "mappings" && <MappingWorkbench key={shown.id} featureId={shown.id} editable={author} />}
               {tab === "lakehouse" && <LakehouseWorkbench key={shown.id} featureId={shown.id} initialDatasetId={lakehouseDataset} />}
               {tab === "schedule" && <ScheduleWorkbench key={shown.id} featureId={shown.id} editable={operator} />}
+              {tab === "queries" && <SnapshotQueries key={shown.id} featureId={shown.id} author={author} />}
               {tab === "quality" && (
                 <QualityWorkbench key={shown.id} featureId={shown.id} requirements={requirements} canAuthor={author} canTriage={validator}
                   openDataset={(id) => { setLakehouseDataset(id); setTab("lakehouse"); }}
