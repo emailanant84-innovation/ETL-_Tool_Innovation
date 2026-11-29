@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.orm import contains_eager, joinedload
 
-from etl_workbench import execution_queue
+from etl_workbench import execution_queue, pipeline
 from etl_workbench import models as m
 from etl_workbench.auth import OPERATOR, VALIDATOR, Actor, check_role
 from etl_workbench.database import Db, require
@@ -35,10 +35,17 @@ class RequestView(Record):
     finished_at: Timestamp | None
     release_check_id: UUID | None
     pipeline_run_id: int | None
+    stopping: bool
 
 
 def request_view(request: m.ExecutionRequest) -> RequestView:
     state = execution_queue.request_state(request)
+    stopping = (
+        state == m.ExecutionState.RUNNING
+        and request.run is not None
+        and pipeline.run_status(request.run) == "stopping"
+    )
+    detail = request.detail if state == request.state else execution_queue.EXPIRED
     return RequestView(
         id=request.id,
         release_id=request.release_id,
@@ -48,12 +55,13 @@ def request_view(request: m.ExecutionRequest) -> RequestView:
         filename=request.batch.filename if request.batch else None,
         requested_by=request.requester.username,
         state=state,
-        detail=request.detail if state == request.state else execution_queue.EXPIRED,
+        detail=pipeline.STOPPING if stopping else detail,
         created_at=request.created_at,
         started_at=request.started_at,
         finished_at=request.finished_at,
         release_check_id=request.release_check_id,
         pipeline_run_id=request.pipeline_run_id,
+        stopping=stopping,
     )
 
 
@@ -73,6 +81,7 @@ def list_requests(feature_id: UUID, kind: Literal["verification", "batch", "prod
             contains_eager(m.ExecutionRequest.release),
             joinedload(m.ExecutionRequest.requester),
             joinedload(m.ExecutionRequest.batch),
+            joinedload(m.ExecutionRequest.run).joinedload(m.PipelineRun.control),
         )
         .order_by(
             m.ExecutionRequest.state.in_(execution_queue.ACTIVE).desc(),

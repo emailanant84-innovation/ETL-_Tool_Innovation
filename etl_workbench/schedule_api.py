@@ -9,7 +9,7 @@ from sqlalchemy import select, update
 from etl_workbench import models as m
 from etl_workbench.auth import OPERATOR
 from etl_workbench.database import Db, lock_scheduler, require
-from etl_workbench.pipeline import passing_verification, run_status
+from etl_workbench.pipeline import passing_verification, run_detail, run_status
 from etl_workbench.scheduler import (
     Dispatch,
     Schedule,
@@ -74,6 +74,7 @@ class DispatchView(Record):
     detail: str
     pipeline_run_id: int | None
     upstream_runs: list[Publication]
+    can_stop: bool
 
 
 class ScheduleOverview(BaseModel):
@@ -107,9 +108,10 @@ def dispatch_view(request: Dispatch) -> DispatchView:
         automatic=request.automatic,
         due_at=request.due_at,
         status=status,
-        detail=request.run.detail if request.run else request.detail,
+        detail=run_detail(request.run, status) if request.run else request.detail,
         pipeline_run_id=request.pipeline_run_id,
         upstream_runs=request.upstream_runs,
+        can_stop=bool(request.run and request.run.control and status == "running"),
     )
 
 

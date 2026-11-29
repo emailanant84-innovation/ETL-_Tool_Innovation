@@ -738,11 +738,11 @@ def test_pipeline_keeps_last_publication_after_failure_and_out_of_order_completi
         {"id": release_id, "version": "0.2.0"}
     ]
 
-    def successful_output(directory, _image):
+    def successful_output(directory, _image, *_):
         assert (directory / "source.csv").read_bytes().startswith(b"customer_id,country")
         return [{"customer_id": "C-002", "country": "IN"}]
 
-    def finish_newer_first(_directory, _image):
+    def finish_newer_first(_directory, _image, *_):
         assert client.get(endpoint).json()["runs"][0]["status"] == "running"
         monkeypatch.setattr(verify_release, "container_rows", successful_output)
         assert run_batch(client, release_id, newer_batch["id"], repo).status == "succeeded"
@@ -752,7 +752,7 @@ def test_pipeline_keeps_last_publication_after_failure_and_out_of_order_completi
     older_run = run_batch(client, release_id, batch["id"], repo)
     assert older_run.status == "succeeded"
 
-    def fail(_directory, _image):
+    def fail(_directory, _image, *_):
         raise verify_release.VerificationError("The example batch failed.")
 
     monkeypatch.setattr(verify_release, "container_rows", fail)
@@ -850,7 +850,7 @@ def test_mapping_and_lookup_versions_are_pinned_through_preview_and_execution(
         result = verify_release.verify(db, row, GitSource(repo))
         assert result.outcome.value == "passed", result.detail
 
-    def batch_result(directory, _image):
+    def batch_result(directory, _image, *_):
         _, rows = parse_csv((directory / "source.csv").read_bytes())
         assert rows == [["C-008", "mx"]]
         return [{"customer_id": "C-008", "country": "MX"}]

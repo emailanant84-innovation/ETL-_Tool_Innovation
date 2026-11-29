@@ -4,13 +4,12 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
-from sqlalchemy.orm import contains_eager, joinedload
 
 from etl_workbench import models as m
 from etl_workbench.database import Db
 from etl_workbench.git_source import sha256
 from etl_workbench.pipeline import run_status
-from etl_workbench.pipeline_api import Preview, csv_preview, rows_preview
+from etl_workbench.pipeline_api import Preview, csv_preview, feature_run, rows_preview
 from etl_workbench.release_contract import fingerprint_rows
 from etl_workbench.verify_release import VerificationError, checked_manifest
 
@@ -42,22 +41,6 @@ class FlowView(BaseModel):
     quality_rules: list[RuleView]
 
 
-def feature_run(db: Db, feature_id: UUID, run_id: int) -> m.PipelineRun:
-    run = db.scalar(
-        select(m.PipelineRun)
-        .join(m.PipelineRun.batch)
-        .where(m.PipelineRun.id == run_id, m.RawBatch.feature_id == feature_id)
-        .options(
-            contains_eager(m.PipelineRun.batch),
-            joinedload(m.PipelineRun.release),
-            joinedload(m.PipelineRun.flow_trace),
-        )
-    )
-    if run is None:
-        raise HTTPException(404, "Pipeline run not found in this feature.")
-    return run
-
-
 def describe_flow(db: Db, run: m.PipelineRun) -> FlowView:
     try:
         manifest = checked_manifest(run.release)
@@ -70,7 +53,7 @@ def describe_flow(db: Db, run: m.PipelineRun) -> FlowView:
     def unavailable(stage: m.PipelineStage) -> StageView:
         if failed == stage:
             return StageView(stage=stage, status="failed", detail=run.detail)
-        if run_state == "running":
+        if run_state in ("running", "stopping"):
             return StageView(
                 stage=stage, status="pending", detail="Waiting for this run to finish."
             )

@@ -17,6 +17,7 @@ type ExecutionRequest = {
   finished_at: string | null;
   release_check_id: string | null;
   pipeline_run_id: number | null;
+  stopping: boolean;
 };
 
 export const executionStatuses = {
@@ -76,7 +77,7 @@ export function useExecutionRequests(featureId: string, kind: "verification" | "
 
   const resultVersion = items
     .filter((item) => item.release_check_id || item.pipeline_run_id)
-    .map((item) => item.id + item.state).join("|");
+    .map((item) => item.id + item.state + item.stopping).join("|");
   return {
     items, saving, resultVersion, error: actionError || loadError, refresh, submit,
     cancel: (id: string) => submit("/execution-requests/" + id + "/cancel"),
@@ -91,7 +92,9 @@ export function ExecutionRequestList({ items, busy, cancel }: {
   return (
     <div className="execution-requests">
       {items.map((item) => {
-        const [label, style] = executionStatuses[item.state];
+        const [label, style] = item.stopping ? ["Stopping", "in_progress"]
+          : item.state === "cancelled" && item.pipeline_run_id !== null ? ["Stopped", "blocked"]
+          : executionStatuses[item.state];
         return (
           <article key={item.id} className="subtask execution-request">
             <div className="item-heading">

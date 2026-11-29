@@ -50,7 +50,7 @@ def test_run_flow_preserves_exact_mapped_data_and_a_blocked_candidate(
     published = run_batch(client, release["id"], raw["id"], repo)
     assert published.status == "succeeded"
 
-    def blocked_output(directory, _image):
+    def blocked_output(directory, _image, *_):
         assert (directory / "source.csv").read_bytes() == mapped_bytes
         return [{"customer_id": " ", "country": "MX"}]
 

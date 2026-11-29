@@ -223,7 +223,7 @@ def get_dispatches(db: Session, schedule_id: UUID, *, production_only: bool = Fa
     query = (
         select(model)
         .where(model.schedule_id == schedule_id)
-        .options(joinedload(model.run))
+        .options(joinedload(model.run).joinedload(m.PipelineRun.control))
         .order_by(model.due_at.desc(), model.id)
     )
     if production_only:
@@ -247,7 +247,7 @@ def main():
                 if run_id is not None:
                     run = db.get(m.PipelineRun, run_id)
                     failure = run.status != m.PipelineStatus.SUCCEEDED
-                    print(f"Run #{run_id} {run.status.value}: {run.detail}", flush=True)
+                    print(f"Run #{run_id} {pipeline.run_status(run)}: {run.detail}", flush=True)
             if args.once:
                 return int(failure)
             if run_id is None:
