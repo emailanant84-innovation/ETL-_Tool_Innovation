@@ -145,7 +145,7 @@ export function ScheduleWorkbench({ featureId }: { featureId: string }) {
     }
   }
 
-  const schedule = overview?.schedule;
+  const schedule = overview?.schedule ?? null;
   const dispatches = overview?.dispatches ?? [];
   const active = dispatches.some((row) => row.status === "queued" || row.status === "running");
 
