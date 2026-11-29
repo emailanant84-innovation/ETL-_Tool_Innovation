@@ -231,6 +231,10 @@ pre.code { overflow: auto; padding: 12px; color: #d6ebe7; background: #15292f; b
 .mapping-form, .mapping-field { display: grid; gap: 12px; min-width: 0; }
 .mapping-form select, .mapping-field select { max-width: 100%; padding: 7px; }
 .mapping-form details { overflow-wrap: anywhere; }
+.review-blockers { margin: 0; padding-inline-start: 20px; }
+.final-review .manifest-detail { margin-top: 8px; }
+.review-history { border-top: 1px solid var(--border); padding-top: 12px; overflow-wrap: anywhere; }
+.review-history .item-heading { flex-wrap: wrap; }
 .mapping-field { border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
 .mapping-field legend { padding: 0 4px; font-weight: 600; }
 .mapping-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 9px; }

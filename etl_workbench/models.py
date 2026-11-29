@@ -146,6 +146,18 @@ class ValidationTask(Item, Base):
     )
 
 
+class FinalReviewSignoff(Item, Base):
+    __tablename__ = "final_review_signoffs"
+    __table_args__ = (Index("ix_final_review_history", "task_id", "created_at", "id"),)
+
+    task_id: Mapped[UUID] = mapped_column(ForeignKey("validation_tasks.id"))
+    reviewed_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    evidence_sha256: Mapped[str] = mapped_column(String(64))
+    evidence: Mapped[dict] = mapped_column(JSON)
+    note: Mapped[str] = mapped_column(String(500))
+    reviewer: Mapped["OperatorAccount"] = relationship()
+
+
 class TestScript(Item, Base):
     __tablename__ = "test_scripts"
 
