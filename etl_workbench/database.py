@@ -4,12 +4,12 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from etl_workbench.models import Base
+from etl_workbench.models import Base, SchedulerLock
 
 
 def database_url() -> str:
@@ -31,6 +31,11 @@ def build_engine(url: str) -> Engine:
 def get_session(request: Request) -> Iterator[Session]:
     with Session(request.app.state.engine) as session:
         yield session
+
+
+def lock_scheduler(db: Session) -> None:
+    # Serialize queue claims, dependency edits, and deployment activation on either database.
+    db.execute(update(SchedulerLock).where(SchedulerLock.id == 1).values(id=1))
 
 
 Db = Annotated[Session, Depends(get_session)]

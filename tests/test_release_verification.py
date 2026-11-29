@@ -439,6 +439,28 @@ def test_approved_pyspark_release_matches_csv_fixture(
     findings = client.get(f"/api/features/{feature_id}/quality/results").json()
     assert any(finding["deployment_id"] == deployment["id"] for finding in findings)
 
+    schedule_path = f"/api/features/{feature_id}/schedule"
+    scope = {"profile": "production"}
+    scheduled = client.put(
+        schedule_path,
+        params=scope,
+        json={"interval_minutes": 60, "source_batch_id": batch["id"]},
+    )
+    assert scheduled.status_code == 200, scheduled.text
+    with Session(client.app.state.engine) as db:
+        row = db.get(models.ProductionSchedule, UUID(scheduled.json()["id"]))
+        row.next_due_at = datetime.now(UTC) - timedelta(minutes=1)
+        db.commit()
+    run_worker("--profile", "production")
+    dispatch = client.get(schedule_path, params=scope).json()["dispatches"][0]
+    assert dispatch["automatic"] is True
+    assert dispatch["status"] == "succeeded", dispatch["detail"]
+    assert dispatch["deployment_id"] == deployment["id"]
+    scheduled_run = dispatch["pipeline_run_id"]
+    assert scheduled_run != production_run["id"]
+    assert client.get(production).json()["latest_published_run_id"] == scheduled_run
+    assert client.get(f"/api/pipeline/runs/{scheduled_run}/output").json() == output
+
 
 def run_worker(*args):
     result = subprocess.run(
