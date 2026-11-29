@@ -241,3 +241,9 @@ pre.code { overflow: auto; padding: 12px; color: #d6ebe7; background: #15292f; b
 @media (max-width: 440px) { .field-definition { display: block; } }
 .schedule-upstreams { margin: 8px 0 0; padding-left: 21px; color: var(--muted); }
 .lakehouse-lineage .button { white-space: normal; text-align: left; }
+.quality-result > summary { gap: 10px; }
+.quality-result > summary strong { min-width: 0; overflow-wrap: anywhere; }
+.quality-result .description { margin-top: 10px; }
+.finding-form { margin-top: 14px; }
+.finding-form select { max-width: 100%; padding: 7px; }
+.quality-filter { width: max-content; min-width: 170px; }

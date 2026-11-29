@@ -2,6 +2,7 @@ import "@fontsource-variable/inter";
 import {
   ArrowUpRight,
   CalendarClock,
+  ShieldCheck,
   Database,
   ClipboardCheck,
   Code2,
@@ -21,6 +22,7 @@ import { CodeLinkPreview } from "./code-link";
 import { WorkForm, type FormSpec } from "./forms";
 import { LakehouseWorkbench } from "./lakehouse";
 import { MappingWorkbench } from "./mappings";
+import { QualityWorkbench } from "./quality";
 import { DevelopmentPipeline } from "./pipeline";
 import { ScheduleWorkbench } from "./schedule";
 import { ReleasePanel } from "./releases";
@@ -48,6 +50,7 @@ const tabs = [
   { id: "pipeline", label: "Pipeline", icon: Workflow },
   { id: "schedule", label: "Schedule", icon: CalendarClock },
   { id: "lakehouse", label: "Lakehouse", icon: Database },
+  { id: "quality", label: "Data Quality", icon: ShieldCheck },
   { id: "mappings", label: "Mappings", icon: ListFilter },
 ] as const;
 type Tab = (typeof tabs)[number]["id"];
@@ -121,6 +124,7 @@ function App() {
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
   const [highlight, setHighlight] = useState("");
+  const [lakehouseDataset, setLakehouseDataset] = useState("");
   const [releaseRevision, setReleaseRevision] = useState(0);
 
   useEffect(() => {
@@ -258,7 +262,10 @@ function App() {
         break;
       case "release":
         void mutate(async () => {
-          await api(path + "/releases", "POST", { ...payload, mapping_id: payload.mapping_id || null });
+          await api(path + "/releases", "POST", {
+            ...payload, mapping_id: payload.mapping_id || null,
+            quality_policy_id: payload.quality_policy_id || null,
+          });
           setReleaseRevision((revision) => revision + 1);
         });
         break;
@@ -328,7 +335,7 @@ function App() {
               <nav className="tabbar" aria-label="Feature views">
                 {tabs.map(({ id, label, icon: Icon }) => (
                   <button key={id} aria-current={tab === id ? "page" : undefined}
-                    onClick={() => { setTab(id); setHighlight(""); }}>
+                    onClick={() => { setTab(id); setHighlight(""); setLakehouseDataset(""); }}>
                     <Icon size={16} /> {label}
                   </button>
                 ))}
@@ -467,8 +474,13 @@ function App() {
                 />
               )}
               {tab === "mappings" && <MappingWorkbench key={shown.id} featureId={shown.id} />}
-              {tab === "lakehouse" && <LakehouseWorkbench key={shown.id} featureId={shown.id} />}
+              {tab === "lakehouse" && <LakehouseWorkbench key={shown.id} featureId={shown.id} initialDatasetId={lakehouseDataset} />}
               {tab === "schedule" && <ScheduleWorkbench key={shown.id} featureId={shown.id} />}
+              {tab === "quality" && (
+                <QualityWorkbench key={shown.id} featureId={shown.id} requirements={requirements}
+                  openDataset={(id) => { setLakehouseDataset(id); setTab("lakehouse"); }}
+                  openRequirement={(id) => { setHighlight(id); setTab("delivery"); }} />
+              )}
               {tab === "pipeline" && <DevelopmentPipeline key={shown.id} featureId={shown.id} />}
               {tab === "runs" && (
                 <section aria-labelledby="runs-title">

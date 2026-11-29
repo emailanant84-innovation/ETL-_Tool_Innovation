@@ -36,9 +36,11 @@ function datasetName(dataset: Dataset) {
     : "Curated · Run #" + dataset.pipeline_run_id;
 }
 
-export function LakehouseWorkbench({ featureId }: { featureId: string }) {
+export function LakehouseWorkbench({ featureId, initialDatasetId = "" }: {
+  featureId: string; initialDatasetId?: string;
+}) {
   const [catalog, setCatalog] = useState<CatalogView | null>(null);
-  const [datasetId, setDatasetId] = useState("");
+  const [datasetId, setDatasetId] = useState(initialDatasetId);
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

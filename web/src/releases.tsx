@@ -19,6 +19,7 @@ type Release = {
   checks: Check[];
   manifest: {
     mapping?: { name: string; version: string } | null;
+    quality_policy?: { name: string; version: string } | null;
     commit_sha: string;
     image_id: string;
     job: FileRecord;
@@ -97,6 +98,9 @@ export function ReleasePanel({ featureId, revision, createRelease }: {
             <dt>Git commit</dt><dd className="code">{release.manifest.commit_sha}</dd>
             {release.manifest.mapping && (
               <><dt>Mapping</dt><dd>{release.manifest.mapping.name} · {release.manifest.mapping.version}</dd></>
+            )}
+            {release.manifest.quality_policy && (
+              <><dt>Quality policy</dt><dd>{release.manifest.quality_policy.name} · {release.manifest.quality_policy.version}</dd></>
             )}
             <dt>Job</dt><dd className="code">{release.manifest.job.path}</dd>
             <dt>Input</dt><dd className="code">{release.manifest.input_file.path}</dd>

@@ -1,6 +1,6 @@
 # ETL Tool Innovation
 
-A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, a development batch pipeline, no-code field mappings, development scheduling, and an Iceberg dataset archive.
+A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, a development batch pipeline, no-code field mappings, development scheduling, an Iceberg dataset archive, and release-scoped data quality checks.
 
 ## Current workflow
 
@@ -98,6 +98,15 @@ In a second terminal, use the feature’s sync command from the **Lakehouse** ta
 
 Tables use a stable record envelope so CSV header changes retain their history. Filter by `artifact_key` and `row_number > 0` for data rows serialized as JSON. Row zero preserves the exact original CSV in `source_csv` for raw batches and gives empty curated outputs an addressable snapshot. This development configuration runs the API and sync worker on the same host.
 
+## Check curated output and triage findings
+
+1. Open **Data Quality** in a feature and create a policy version. Add required-value, unique-value, allowed-text, or minimum-row checks. Optionally link each rule to a technical requirement. Choose whether a violation creates a warning or blocks publication.
+2. Select the saved policy in **New Release**. The manifest freezes the rule definitions and evaluator fingerprint. A blocking rule must pass fixture verification before the release becomes eligible for execution.
+3. Run a batch and refresh **Data Quality**. Warning findings allow publication. Blocking findings leave the earlier successful publication visible and retain the failed candidate for investigation.
+4. Open a finding to inspect the rule, release, run, candidate fingerprint, and up to 20 sample rows. Follow the linked requirement or open the available Iceberg snapshots. Assign the finding, track its status, and add a resolution note when closing it.
+
+Required checks flag missing, null, and whitespace-only values. Unique checks ignore nulls and flag repetitions beyond the first occurrence. Allowed-text checks use exact, case-sensitive comparisons. The Lakehouse sync archives successful curated runs. Evidence for a blocked candidate is served from the application database.
+
 ## Verify the application
 
 ```sh
@@ -114,4 +123,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone adds data quality rules and a findings queue tied to dataset snapshots.
+The next milestone adds incremental ingestion with source checkpoints and schema-change controls.
