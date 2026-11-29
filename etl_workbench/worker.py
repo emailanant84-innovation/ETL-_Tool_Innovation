@@ -14,24 +14,40 @@ from etl_workbench.git_source import configured_git_source
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="Process at most one ready request.")
+    parser.add_argument(
+        "--profile",
+        choices=("development", "production"),
+        default="development",
+        help="Choose the execution queue this worker processes.",
+    )
     args = parser.parse_args()
     engine = build_engine(database_url())
     git = configured_git_source()
     prefer_schedule = False
+    production_only = args.profile == "production"
     try:
         while True:
             try:
                 with Session(engine) as db:
                     run_id = scheduler.dispatch_next(db, git) if prefer_schedule else None
-                    request = execution_queue.process_next(db, git) if run_id is None else None
-                    if request is None and run_id is None and not prefer_schedule:
+                    request = (
+                        execution_queue.process_next(db, git, production_only=production_only)
+                        if run_id is None
+                        else None
+                    )
+                    if (
+                        request is None
+                        and run_id is None
+                        and not prefer_schedule
+                        and not production_only
+                    ):
                         run_id = scheduler.dispatch_next(db, git)
                     if request is not None:
                         print(
                             f"Request {request.id} {request.state.value}: {request.detail}",
                             flush=True,
                         )
-                        prefer_schedule = True
+                        prefer_schedule = not production_only
                         failed = request.state != models.ExecutionState.SUCCEEDED
                     elif run_id is not None:
                         run = db.get(models.PipelineRun, run_id)

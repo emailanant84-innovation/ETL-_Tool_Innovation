@@ -48,6 +48,7 @@ class QualityResultView(Record):
 
 
 class ResultEvidence(QualityResultView):
+    deployment_id: int | None
     raw_batch_id: UUID
     raw_dataset_id: UUID | None
     curated_dataset_id: UUID | None
@@ -146,6 +147,7 @@ def list_results(feature_id: UUID, db: Db):
         views.append(
             ResultEvidence(
                 **QualityResultView.model_validate(result).model_dump(),
+                deployment_id=run.deployment_id,
                 raw_batch_id=run.batch_id,
                 raw_dataset_id=raw.get(run.batch_id),
                 curated_dataset_id=curated.get(run.id),

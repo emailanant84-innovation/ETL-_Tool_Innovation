@@ -323,3 +323,5 @@ pre.code { overflow: auto; padding: 12px; color: #d6ebe7; background: #15292f; b
 .release-delivery-body { display: grid; gap: 12px; margin-top: 10px; }
 .release-delivery-body .status { justify-self: start; }
 .release-compare { text-decoration: none; }
+
+.production-action { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; }

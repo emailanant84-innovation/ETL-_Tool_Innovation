@@ -16,6 +16,7 @@ type Dataset = {
   filename: string;
   input_dataset_id: string | null;
   pipeline_run_id: number | null;
+  deployment_id: number | null;
   release_version: string | null;
   git_commit: string | null;
   manifest_sha256: string | null;
@@ -33,7 +34,7 @@ type CatalogView = {
 function datasetName(dataset: Dataset) {
   return dataset.kind === "raw"
     ? "Raw · " + dataset.filename + " · " + dataset.data_sha256.slice(0, 8)
-    : "Curated · Run #" + dataset.pipeline_run_id;
+    : (dataset.deployment_id ? "Production" : "Curated") + " · Run #" + dataset.pipeline_run_id;
 }
 
 export function LakehouseWorkbench({ featureId, initialDatasetId = "" }: {
@@ -101,6 +102,7 @@ export function LakehouseWorkbench({ featureId, initialDatasetId = "" }: {
                 <dt>Columns</dt><dd>{dataset.columns.join(", ") || "—"}</dd>
                 <dt>Synced</dt><dd>{new Date(dataset.created_at).toLocaleString()}</dd>
                 {dataset.release_version && <><dt>Release</dt><dd>{dataset.release_version}</dd></>}
+                {dataset.deployment_id && <><dt>Production deployment</dt><dd>#{dataset.deployment_id}</dd></>}
                 {dataset.mapping_version && <><dt>Mapping</dt><dd>{dataset.mapping_version}</dd></>}
               </dl>
               <details>

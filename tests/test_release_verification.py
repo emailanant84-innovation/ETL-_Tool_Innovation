@@ -413,10 +413,36 @@ def test_approved_pyspark_release_matches_csv_fixture(
     assert promotion["verification_id"] == check_id
     assert git(remote, "rev-parse", f"refs/tags/{promotion['tag']}^{{}}") == head
 
+    production = f"/api/features/{feature_id}/production"
+    deployed = client.post(production + "/deployments", json={"release_id": approval["id"]})
+    assert deployed.status_code == 201, deployed.text
+    deployment = deployed.json()
+    assert deployment["tag_sha"] == promotion["tag_sha"]
+    queued = client.post(
+        production + "/requests",
+        json={"deployment_id": deployment["id"], "batch_id": batch["id"]},
+    )
+    assert queued.status_code == 202, queued.text
+    run_worker("--profile", "production")
+    production_state = client.get(production).json()
+    production_run = production_state["runs"][0]
+    assert production_run["status"] == "succeeded", production_run["detail"]
+    assert production_run["deployment_id"] == deployment["id"]
+    assert production_run["verification_id"] == check_id
+    assert production_state["latest_published_run_id"] == production_run["id"]
+    assert (
+        client.get(f"/api/features/{feature_id}/pipeline").json()["latest_published_run_id"]
+        == run["id"]
+    )
+    production_output = client.get(f"/api/pipeline/runs/{production_run['id']}/output").json()
+    assert production_output == output
+    findings = client.get(f"/api/features/{feature_id}/quality/results").json()
+    assert any(finding["deployment_id"] == deployment["id"] for finding in findings)
 
-def run_worker():
+
+def run_worker(*args):
     result = subprocess.run(
-        [sys.executable, "-m", "etl_workbench.worker", "--once"],
+        [sys.executable, "-m", "etl_workbench.worker", "--once", *args],
         capture_output=True,
         text=True,
         check=False,

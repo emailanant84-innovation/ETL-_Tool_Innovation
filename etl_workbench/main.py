@@ -21,6 +21,7 @@ from etl_workbench.ingestion_api import router as ingestion_router
 from etl_workbench.lakehouse_api import router as lakehouse_router
 from etl_workbench.mappings import router as mappings_router
 from etl_workbench.pipeline_api import router as pipeline_router
+from etl_workbench.production_api import router as production_router
 from etl_workbench.quality_api import router as quality_router
 from etl_workbench.releases import router as releases_router
 from etl_workbench.schedule_api import router as schedule_router
@@ -289,6 +290,7 @@ def create_app(url: str | None = None, *, serve_web: bool = False) -> FastAPI:
         router,
         releases_router,
         pipeline_router,
+        production_router,
         mappings_router,
         lakehouse_router,
         quality_router,

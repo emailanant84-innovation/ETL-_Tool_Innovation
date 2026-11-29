@@ -27,6 +27,7 @@ class DatasetView(Record):
     filename: str
     input_dataset_id: UUID | None
     pipeline_run_id: int | None
+    deployment_id: int | None
     release_id: UUID | None
     release_version: str | None
     git_commit: str | None
@@ -71,6 +72,7 @@ def feature_lakehouse(feature_id: UUID, db: Db):
                 filename=filename,
                 input_dataset_id=dataset.input_dataset_id,
                 pipeline_run_id=dataset.pipeline_run_id,
+                deployment_id=run.deployment_id if run else None,
                 release_id=release.id if release else None,
                 release_version=release.version if release else None,
                 git_commit=release.manifest["commit_sha"] if release else None,
@@ -84,6 +86,7 @@ def feature_lakehouse(feature_id: UUID, db: Db):
         .where(
             m.RawBatch.feature_id == feature_id,
             m.PipelineRun.status == m.PipelineStatus.SUCCEEDED,
+            m.PipelineRun.deployment_id.is_(None),
         )
         .order_by(m.PipelineRun.id.desc())
         .limit(1)

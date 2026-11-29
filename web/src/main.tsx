@@ -15,6 +15,7 @@ import {
   PackageCheck,
   ListTree,
   Plus,
+  Rocket,
   Workflow,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
@@ -27,6 +28,7 @@ import { LakehouseWorkbench } from "./lakehouse";
 import { MappingWorkbench } from "./mappings";
 import { QualityWorkbench } from "./quality";
 import { DevelopmentPipeline } from "./pipeline";
+import { ProductionPipeline } from "./production";
 import { ScheduleWorkbench } from "./schedule";
 import { ReleasePanel } from "./releases";
 import {
@@ -55,6 +57,7 @@ const tabs = [
   { id: "releases", label: "Releases", icon: PackageCheck },
   { id: "ingestion", label: "Ingestion", icon: FileInput },
   { id: "pipeline", label: "Pipeline", icon: Workflow },
+  { id: "production", label: "Production", icon: Rocket },
   { id: "schedule", label: "Schedule", icon: CalendarClock },
   { id: "lakehouse", label: "Lakehouse", icon: Database },
   { id: "quality", label: "Data Quality", icon: ShieldCheck },
@@ -541,6 +544,7 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
                   openBatch={(id) => { setPipelineBatch(id); setTab("pipeline"); }} />
               )}
               {tab === "pipeline" && <DevelopmentPipeline key={shown.id} featureId={shown.id} initialBatchId={pipelineBatch} canUpload={operator} />}
+              {tab === "production" && <ProductionPipeline key={shown.id} featureId={shown.id} operator={operator} />}
               {tab === "runs" && (
                 <section aria-labelledby="runs-title">
                   <div className="section-heading"><h2 id="runs-title">Script runs</h2></div>

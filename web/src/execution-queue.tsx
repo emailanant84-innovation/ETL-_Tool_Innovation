@@ -6,6 +6,7 @@ type ExecutionRequest = {
   id: string;
   release_id: string;
   batch_id: string | null;
+  deployment_id: number | null;
   version: string;
   filename: string | null;
   requested_by: string;
@@ -27,7 +28,7 @@ const statuses = {
   interrupted: ["Interrupted", "blocked"],
 };
 
-export function useExecutionRequests(featureId: string, kind: "verification" | "batch") {
+export function useExecutionRequests(featureId: string, kind: "verification" | "batch" | "production") {
   const [items, setItems] = useState<ExecutionRequest[]>([]);
   const [revision, setRevision] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -98,6 +99,7 @@ export function ExecutionRequestList({ items, busy, cancel }: {
                 {item.filename && <h4>{item.filename} · {item.version}</h4>}
                 <p>{item.detail}</p>
                 <p className="muted">{item.requested_by} · {new Date(item.created_at).toLocaleString()}
+                  {item.deployment_id !== null && " · Deployment #" + item.deployment_id}
                   {item.pipeline_run_id !== null && " · Run #" + item.pipeline_run_id}
                 </p>
                 {item.started_at && <p className="muted">Started {new Date(item.started_at).toLocaleString()}</p>}

@@ -114,6 +114,7 @@ def upstream_publications(
             .where(
                 m.RawBatch.feature_id == UUID(feature_id),
                 m.PipelineRun.status == m.PipelineStatus.SUCCEEDED,
+                m.PipelineRun.deployment_id.is_(None),
             )
             .order_by(m.PipelineRun.id.desc())
             .limit(1)
