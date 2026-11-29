@@ -1,6 +1,7 @@
 import { RefreshCw, Upload } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { TablePreview } from "./data-preview";
+import { ExecutionRequestList, useExecutionRequests } from "./execution-queue";
 import { api } from "./model";
 
 type Batch = { id: string; filename: string; sha256: string; row_count: number };
@@ -47,6 +48,7 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload 
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
+  const queue = useExecutionRequests(featureId, "batch");
 
   const endpoint = "/features/" + featureId + "/pipeline";
   useEffect(() => {
@@ -57,7 +59,7 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload 
       .catch((failure: Error) => { if (active) setError(failure.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [endpoint, refresh]);
+  }, [endpoint, refresh, queue.resultVersion]);
 
   const batch = pipeline?.batches.find((item) => item.id === batchId) ?? pipeline?.batches[0];
   const release = pipeline?.eligible_releases.find((item) => item.id === releaseId)
@@ -92,11 +94,12 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload 
       <div className="section-heading">
         <h2 id="pipeline-heading">Development pipeline</h2>
         <button className="icon-button" aria-label="Refresh pipeline" disabled={loading || uploading}
-          onClick={() => { setError(""); setRefresh((value) => value + 1); }}>
+          onClick={() => { setError(""); queue.refresh(); setRefresh((value) => value + 1); }}>
           <RefreshCw size={15} />
         </button>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
+      {queue.error && <p className="error" role="alert">{queue.error}</p>}
       {canUpload && <form className="panel pipeline-upload" onSubmit={(event) => void upload(event)}>
         <label>CSV batch<input name="batch" type="file" accept=".csv,text/csv" required /></label>
         <button className="button primary" disabled={uploading || loading}>
@@ -137,7 +140,7 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload 
             </section>
           </div>
 
-          {batch && (
+          {batch && canUpload && (
             <section className="panel" aria-labelledby="run-batch-heading">
               <h3 id="run-batch-heading">Run the selected batch</h3>
               {release ? (
@@ -148,13 +151,23 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload 
                       {pipeline.eligible_releases.map((item) => <option key={item.id} value={item.id}>{item.version}</option>)}
                     </select>
                   </label>
-                  <p className="muted">Run this command from the local workbench checkout.</p>
-                  <pre className="code">{"uv run --locked python -m etl_workbench.pipeline " + release.id + " " + batch.id}</pre>
+                  <button className="button primary" disabled={queue.saving || queue.items.some((item) =>
+                    item.release_id === release.id && item.batch_id === batch.id &&
+                    (item.state === "queued" || item.state === "running")
+                  )} onClick={() => void queue.submit(endpoint + "/requests", {
+                    release_id: release.id, batch_id: batch.id,
+                  })}>Queue Batch Run</button>
                 </>
               ) : <p className="muted">Approve a release and pass its fixture verification to run this batch.</p>}
             </section>
           )}
 
+          <section className="panel" aria-labelledby="batch-requests-heading">
+            <h3 id="batch-requests-heading">Manual batch requests</h3>
+            {queue.items.length === 0 && <p className="muted">No batch requests yet.</p>}
+            <ExecutionRequestList items={queue.items} busy={queue.saving}
+              cancel={canUpload ? queue.cancel : undefined} />
+          </section>
           <div className="section-heading"><h3>Pipeline runs</h3></div>
           {pipeline.runs.length === 0 && <p className="empty-panel">No pipeline runs yet.</p>}
           {pipeline.runs.map((run) => (

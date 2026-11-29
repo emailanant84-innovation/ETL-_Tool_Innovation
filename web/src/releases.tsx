@@ -1,6 +1,7 @@
 import { Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { OperatorSession } from "./auth";
+import { ExecutionRequestList, useExecutionRequests } from "./execution-queue";
 import { api, type CodeLink } from "./model";
 
 type FileRecord = { path: string; sha256: string };
@@ -51,8 +52,10 @@ export function ReleasePanel({ featureId, revision, session, createRelease }: {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const queue = useExecutionRequests(featureId, "verification");
   const author = session.roles.includes("author");
   const approver = session.roles.includes("approver");
+  const validator = session.roles.includes("validator");
 
   useEffect(() => {
     let active = true;
@@ -63,7 +66,7 @@ export function ReleasePanel({ featureId, revision, session, createRelease }: {
       .catch((failure: Error) => { if (active) setError(failure.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [featureId, revision, refresh]);
+  }, [featureId, revision, refresh, queue.resultVersion]);
 
   async function review(release: Release, action: "submit" | "approve") {
     setError("");
@@ -87,13 +90,14 @@ export function ReleasePanel({ featureId, revision, session, createRelease }: {
         <h2 id="release-heading">Release candidates</h2>
         <div className="release-actions">
           <button className="icon-button" aria-label="Refresh verification history"
-            disabled={loading || saving} onClick={() => setRefresh((count) => count + 1)}>
+            disabled={loading || saving} onClick={() => { queue.refresh(); setRefresh((count) => count + 1); }}>
             <RefreshCw size={15} />
           </button>
           {author && <button className="button primary" onClick={createRelease}><Plus size={16} /> New Release</button>}
         </div>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
+      {queue.error && <p className="error" role="alert">{queue.error}</p>}
       {loading && <p className="muted" role="status">Loading releases…</p>}
       {!loading && !error && releases.length === 0 && (
         <p className="empty-panel">No release candidates yet.</p>
@@ -103,6 +107,7 @@ export function ReleasePanel({ featureId, revision, session, createRelease }: {
         const approved = authorization?.approver && release.approved_at
           && authorization.approved_manifest_sha256 === release.manifest_sha256;
         const priorApproval = authorization ? authorization.legacy_approved_at : release.approved_at;
+        const requests = queue.items.filter((item) => item.release_id === release.id);
         return (
           <details className="panel release-card" key={release.id}>
             <summary>
@@ -112,6 +117,7 @@ export function ReleasePanel({ featureId, revision, session, createRelease }: {
               </span>
             </summary>
             <dl className="manifest-files">
+              <dt>Release ID</dt><dd className="code">{release.id}</dd>
               <dt>Git commit</dt><dd className="code">{release.manifest.commit_sha}</dd>
               {release.manifest.mapping && (
                 <><dt>Mapping</dt><dd>{release.manifest.mapping.name} · {release.manifest.mapping.version}</dd></>
@@ -149,13 +155,23 @@ export function ReleasePanel({ featureId, revision, session, createRelease }: {
                 Approve for Verification
               </button>
             )}
-            {(approved || release.checks.length > 0) && (
+            {(requests.length > 0 || approved && validator) && (
+              <div className="verification-history">
+                <h3>Verification requests</h3>
+                {approved && validator && (
+                  <div><button className="button primary" disabled={queue.saving || requests.some((item) =>
+                    item.state === "queued" || item.state === "running"
+                  )} onClick={() => void queue.submit("/releases/" + release.id + "/verification-requests")}>
+                    Queue Fixture Verification
+                  </button></div>
+                )}
+                <ExecutionRequestList items={requests} busy={queue.saving}
+                  cancel={validator ? queue.cancel : undefined} />
+              </div>
+            )}
+            {release.checks.length > 0 && (
               <div className="verification-history">
                 <h3>Verification history</h3>
-                {approved && release.checks.length === 0 && (
-                  <p className="muted">Run the local verifier with this release ID.</p>
-                )}
-                <code className="git-digest">{release.id}</code>
                 {release.checks.map((check) => (
                   <div className="subtask item-heading" key={check.id}>
                     <div>

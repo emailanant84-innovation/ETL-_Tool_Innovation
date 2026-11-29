@@ -8,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     LargeBinary,
     String,
     Text,
@@ -530,3 +531,34 @@ class ReleaseAuthorization(Base):
     legacy_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     submitter: Mapped["OperatorAccount"] = relationship(foreign_keys=[submitted_by])
     approver: Mapped["OperatorAccount | None"] = relationship(foreign_keys=[approved_by])
+
+
+class ExecutionState(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
+
+
+class ExecutionRequest(Item, Base):
+    __tablename__ = "execution_requests"
+    __table_args__ = (Index("ix_execution_requests_queue", "state", "created_at", "id"),)
+
+    release_id: Mapped[UUID] = mapped_column(ForeignKey("releases.id"), index=True)
+    batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("raw_batches.id"))
+    requested_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    state: Mapped[ExecutionState] = mapped_column(
+        DatabaseEnum(ExecutionState, native_enum=False, create_constraint=True),
+    )
+    detail: Mapped[str] = mapped_column(String(200))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    release_check_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("release_checks.id"), unique=True
+    )
+    pipeline_run_id: Mapped[int | None] = mapped_column(ForeignKey("pipeline_runs.id"), unique=True)
+    release: Mapped["Release"] = relationship()
+    batch: Mapped["RawBatch | None"] = relationship()
+    requester: Mapped["OperatorAccount"] = relationship()

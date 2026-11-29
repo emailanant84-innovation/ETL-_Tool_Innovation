@@ -276,3 +276,7 @@ pre.code { overflow: auto; padding: 12px; color: #d6ebe7; background: #15292f; b
   border-radius: 6px;
 }
 .sign-in-card button { justify-self: start; }
+
+.execution-requests { display: grid; gap: 8px; }
+.execution-request .button { margin-top: 8px; }
+.execution-request .muted { margin-top: 4px; }

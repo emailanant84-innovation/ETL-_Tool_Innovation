@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
-from etl_workbench import models, pipeline, scheduler, verify_release
+from etl_workbench import execution_queue, models, pipeline, scheduler, verify_release
 from etl_workbench.git_source import GitSource, sha256
 from etl_workbench.mapping_engine import MAX_CSV_BYTES, parse_csv
 from etl_workbench.release_contract import RowFingerprint, canonical_json
@@ -284,13 +284,13 @@ def test_approved_pyspark_release_matches_csv_fixture(
         quality_policy_id=policy["id"],
     )
     approval = approve(client, candidate)
-    with Session(client.app.state.engine) as db:
-        release = db.get(models.Release, UUID(approval["id"]))
-        check = verify_release.verify(db, release, GitSource(repo))
-        assert check.outcome == models.VerificationOutcome.PASSED, check.detail
-        assert check.actual_rows == 2
-
-        check_id = str(check.id)
+    requested = client.post(f"/api/releases/{approval['id']}/verification-requests")
+    assert requested.status_code == 202, requested.text
+    run_worker()
+    results = execution_requests(client, feature_id, "verification")
+    assert results[0]["id"] == requested.json()["id"]
+    assert results[0]["state"] == "succeeded", results[0]["detail"]
+    check_id = results[0]["release_check_id"]
 
     schema, send = postgres_feed
     source = create(
@@ -329,21 +329,26 @@ def test_approved_pyspark_release_matches_csv_fixture(
     intake = client.get(f"/api/ingestion/sources/{source['id']}").json()
     assert intake["source"]["checkpoint"] == 1
     batch = {"id": intake["receipts"][0]["raw_batch_id"]}
+    assert (
+        client.post(
+            f"/api/features/{feature_id}/pipeline/requests",
+            json={"release_id": approval["id"], "batch_id": batch["id"]},
+        ).status_code
+        == 202
+    )
+    run_worker()
+    manual = execution_requests(client, feature_id, "batch")[0]
+    assert manual["state"] == "succeeded", manual["detail"]
     plan = save_schedule(
         client, feature_id, approval["id"], source_batch_id=batch["id"], enabled=False
     )
     request = create(client, f"/features/{feature_id}/schedule/queue", {})
     assert request["status"] == "queued"
-    result = subprocess.run(
-        [sys.executable, "-m", "etl_workbench.scheduler", "--once"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr or result.stdout
+    run_worker()
     state = client.get(f"/api/features/{feature_id}/pipeline").json()
     run = state["runs"][0]
     assert run["verification_id"] == check_id
+    assert run["id"] > manual["pipeline_run_id"]
     assert run["output_rows"] == 1
     assert run["mapping_version"] == "Customer fields · v1"
     queue = client.get(f"/api/features/{feature_id}/schedule").json()
@@ -360,12 +365,157 @@ def test_approved_pyspark_release_matches_csv_fixture(
     preview = client.get(f"/api/mappings/{mapping['id']}/preview", params={"batch_id": batch["id"]})
     assert preview.json()["rows"][0] == ["C-007", "mx"]
 
-    findings = client.get(f"/api/features/{feature_id}/quality/results").json()
+    findings = [
+        item
+        for item in client.get(f"/api/features/{feature_id}/quality/results").json()
+        if item["pipeline_run_id"] == run["id"]
+    ]
     assert len(findings) == 1
     assert findings[0]["severity"] == "warning"
     assert findings[0]["finding_state"] == "open"
     assert findings[0]["pipeline_run_id"] == run["id"]
     assert findings[0]["sample_rows"] == [1]
+
+
+def run_worker():
+    result = subprocess.run(
+        [sys.executable, "-m", "etl_workbench.worker", "--once"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def execution_requests(client, feature_id, kind):
+    response = client.get(f"/api/features/{feature_id}/execution-requests", params={"kind": kind})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_execution_queue_enforces_gates_and_links_results(
+    client, repository, requirement, monkeypatch
+):
+    feature, _, _ = requirement
+    repo, sha = repository
+    release = create_candidate(client, feature, sha)
+    verify_path = f"/api/releases/{release['id']}/verification-requests"
+    batch_path = f"/api/features/{feature}/pipeline/requests"
+    batch = upload_csv(client, feature, "customer_id,country\nC-007,ca\n")
+    payload = {"release_id": release["id"], "batch_id": batch["id"]}
+    assert client.post(verify_path, headers=client.approver_headers).status_code == 403
+    assert client.post(verify_path).status_code == 422
+    approve(client, release)
+    assert client.post(batch_path, json=payload).status_code == 422
+
+    response = client.post(verify_path)
+    assert response.status_code == 202
+    cancelled = response.json()
+    cancel = f"/api/execution-requests/{cancelled['id']}/cancel"
+    assert client.post(cancel, headers=client.approver_headers).status_code == 403
+    assert client.post(cancel).json()["state"] == "cancelled"
+    response = client.post(verify_path)
+    assert response.status_code == 202
+    waiting = response.json()
+    assert waiting["id"] != cancelled["id"]
+    assert waiting["requested_by"] == "test-author"
+    duplicate = client.post(verify_path)
+    assert duplicate.status_code == 200
+    assert duplicate.json() == waiting
+
+    def verify_fixture(*_):
+        assert execution_requests(client, feature, "verification")[0]["state"] == "running"
+        assert client.post(f"/api/execution-requests/{waiting['id']}/cancel").status_code == 409
+        manifest = release["manifest"]
+        return RowFingerprint(manifest["expected_rows"], manifest["expected_rows_sha256"])
+
+    monkeypatch.setattr(verify_release, "container_result", verify_fixture)
+    with Session(client.app.state.engine) as db:
+        finished = execution_queue.process_next(db, GitSource(repo))
+        assert finished.state == models.ExecutionState.SUCCEEDED
+        assert str(finished.id) == waiting["id"]
+        check_id = str(finished.release_check_id)
+
+    other = create(client, "/features", {"title": "Other"})
+    other_batch = upload_csv(client, other["id"], "customer_id,country\nC-008,in\n")
+    assert (
+        client.post(batch_path, json={**payload, "batch_id": other_batch["id"]}).status_code == 422
+    )
+    assert not execution_requests(client, other["id"], "verification")
+    assert client.post(batch_path, headers=client.approver_headers, json=payload).status_code == 403
+    response = client.post(batch_path, json=payload)
+    assert response.status_code == 202
+    monkeypatch.setattr(
+        verify_release, "container_rows", lambda *_: [{"customer_id": "C-007", "country": "CA"}]
+    )
+    with Session(client.app.state.engine) as db:
+        finished = execution_queue.process_next(db, GitSource(repo))
+        assert finished.state == models.ExecutionState.SUCCEEDED
+        assert str(finished.id) == response.json()["id"]
+        run_id = finished.pipeline_run_id
+    state = client.get(f"/api/features/{feature}/pipeline").json()
+    assert state["latest_published_run_id"] == run_id
+    assert state["runs"][0]["verification_id"] == check_id
+    assert execution_requests(client, feature, "batch")[0]["pipeline_run_id"] == run_id
+
+
+def test_execution_queue_discards_results_after_deadline(
+    client, repository, requirement, monkeypatch
+):
+    feature, _, _ = requirement
+    repo, sha = repository
+    release = approve(client, create_candidate(client, feature, sha))
+    path = f"/api/releases/{release['id']}/verification-requests"
+    assert client.post(path).status_code == 202
+    clock = datetime.now(UTC)
+    manifest = release["manifest"]
+    fixture = RowFingerprint(manifest["expected_rows"], manifest["expected_rows_sha256"])
+
+    class WorkerClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock
+
+    def advance_clock():
+        nonlocal clock
+        clock += pipeline.RUN_WINDOW + timedelta(seconds=1)
+
+    def late_fixture(*_):
+        advance_clock()
+        return fixture
+
+    monkeypatch.setattr(execution_queue, "datetime", WorkerClock)
+    monkeypatch.setattr(verify_release, "container_result", late_fixture)
+    with Session(client.app.state.engine) as db:
+        interrupted = execution_queue.process_next(db, GitSource(repo))
+        assert interrupted.state == models.ExecutionState.INTERRUPTED
+        assert interrupted.release_check_id is None
+    assert client.get(f"/api/features/{feature}/releases").json()[0]["checks"] == []
+    assert client.post(path).status_code == 202
+    monkeypatch.setattr(verify_release, "container_result", lambda *_: fixture)
+    with Session(client.app.state.engine) as db:
+        assert (
+            execution_queue.process_next(db, GitSource(repo)).state
+            == models.ExecutionState.SUCCEEDED
+        )
+
+    batch = upload_csv(client, feature, "customer_id,country\nC-007,ca\n")
+    queued = client.post(
+        f"/api/features/{feature}/pipeline/requests",
+        json={"release_id": release["id"], "batch_id": batch["id"]},
+    )
+    assert queued.status_code == 202, queued.text
+
+    def late_batch(*_):
+        advance_clock()
+        return [{"customer_id": "C-007", "country": "CA"}]
+
+    monkeypatch.setattr(verify_release, "container_rows", late_batch)
+    with Session(client.app.state.engine) as db:
+        interrupted = execution_queue.process_next(db, GitSource(repo))
+        assert interrupted.state == models.ExecutionState.INTERRUPTED
+        assert db.get(models.PipelineRun, interrupted.pipeline_run_id).output is None
+    assert client.get(f"/api/features/{feature}/pipeline").json()["latest_published_run_id"] is None
 
 
 def upload_csv(client: TestClient, feature_id: str, csv: str) -> dict:
