@@ -222,9 +222,23 @@ class ReleaseCheckView(Record):
     created_at: Timestamp
 
 
+class OperatorIdentity(BaseModel, from_attributes=True):
+    id: UUID
+    username: str
+
+
+class ReleaseAuthorizationView(BaseModel, from_attributes=True):
+    submitter: OperatorIdentity
+    submitted_at: Timestamp
+    approver: OperatorIdentity | None
+    approved_manifest_sha256: str | None
+    legacy_approved_at: Timestamp | None
+
+
 class ReleaseView(Record):
     version: str
     manifest_sha256: str
     manifest: ReleaseManifest
     approved_at: Timestamp | None
+    authorization: ReleaseAuthorizationView | None
     checks: list[ReleaseCheckView]

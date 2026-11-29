@@ -83,18 +83,38 @@ export function requirementsOf(feature: Feature): Requirement[] {
   );
 }
 
+export const sessionExpired = "workbench-session-expired";
+let csrfToken: string | null = null;
+
+export function setCsrfToken(token: string | null) {
+  csrfToken = token;
+}
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export async function api<T>(path: string, method = "GET", payload?: object): Promise<T> {
   const file = payload instanceof File;
+  const headers = new Headers();
+  if (payload) headers.set("Content-Type", file ? "text/csv" : "application/json");
+  if (csrfToken && method !== "GET") headers.set("X-CSRF-Token", csrfToken);
   const response = await fetch("/api" + path, {
     method,
-    headers: payload ? { "Content-Type": file ? "text/csv" : "application/json" } : undefined,
+    headers,
     body: file ? payload : payload ? JSON.stringify(payload) : undefined,
   });
   if (!response.ok) {
+    if (response.status === 401 && !path.startsWith("/auth/")) {
+      window.dispatchEvent(new Event(sessionExpired));
+    }
     const error = await response.json().catch(() => null);
     const detail = error?.detail;
     const message = Array.isArray(detail) ? detail.map((issue) => issue.msg).join(" ") : detail;
-    throw new Error(typeof message === "string" ? message : "Could not complete the request.");
+    throw new ApiError(typeof message === "string" ? message : "Could not complete the request.", response.status);
   }
+  if (response.status === 204) return undefined as T;
   return response.json();
 }

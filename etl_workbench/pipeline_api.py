@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
 from etl_workbench import models as m
+from etl_workbench.auth import OPERATOR
 from etl_workbench.database import Db, require
 from etl_workbench.git_source import sha256
 from etl_workbench.mapping_engine import MAX_CSV_BYTES, parse_csv
@@ -75,7 +76,12 @@ async def read_csv(request: Request) -> bytes:
     return bytes(content)
 
 
-@router.post("/features/{feature_id}/pipeline/batches", status_code=201, response_model=BatchView)
+@router.post(
+    "/features/{feature_id}/pipeline/batches",
+    status_code=201,
+    response_model=BatchView,
+    dependencies=[OPERATOR],
+)
 def upload_batch(
     feature_id: UUID,
     filename: Annotated[str, Query(min_length=1, max_length=200)],
@@ -135,7 +141,6 @@ def feature_pipeline(feature_id: UUID, db: Db):
         select(m.Release)
         .where(
             m.Release.feature_id == feature_id,
-            m.Release.approved_at.is_not(None),
             passing_verification().correlate(m.Release).exists(),
         )
         .order_by(m.Release.created_at.desc(), m.Release.id)

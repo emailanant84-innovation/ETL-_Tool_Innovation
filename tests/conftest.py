@@ -4,8 +4,14 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from etl_workbench.main import create_app
+from etl_workbench.operators import provision
+
+
+class WorkbenchClient(TestClient):
+    approver_headers: dict[str, str]
 
 
 @pytest.fixture
@@ -13,7 +19,12 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     url = f"sqlite:///{tmp_path / 'workbench.sqlite3'}"
     monkeypatch.setenv("DATABASE_URL", url)
     command.upgrade(Config("alembic.ini"), "head")
-    with TestClient(create_app()) as test_client:
+    with WorkbenchClient(create_app()) as test_client:
+        with Session(test_client.app.state.engine) as db:
+            author = provision(db, "test-author", ["author", "validator", "operator", "approver"])
+            approver = provision(db, "test-approver", ["approver"])
+        test_client.headers["Authorization"] = f"Bearer {author}"
+        test_client.approver_headers = {"Authorization": f"Bearer {approver}"}
         yield test_client
 
 

@@ -104,7 +104,7 @@ function ScheduleForm({ schedule, features, options, busy, save, close }: {
   );
 }
 
-export function ScheduleWorkbench({ featureId }: { featureId: string }) {
+export function ScheduleWorkbench({ featureId, editable }: { featureId: string; editable: boolean }) {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [options, setOptions] = useState<Options>({ batches: [], eligible_releases: [] });
   const [features, setFeatures] = useState<Feature[]>([]);
@@ -181,7 +181,7 @@ export function ScheduleWorkbench({ featureId }: { featureId: string }) {
                     {" · within " + schedule.freshness_minutes + " min"}</dd></>
                 )}
               </dl>
-              <div className="mapping-actions">
+              {editable && <div className="mapping-actions">
                 <button className="button primary" disabled={busy || loading || active}
                   onClick={() => void action(feature + "/schedule/queue", "POST")}>
                   <Play size={15} /> Run Now
@@ -191,19 +191,20 @@ export function ScheduleWorkbench({ featureId }: { featureId: string }) {
                   {schedule.enabled ? <><Pause size={15} /> Pause Schedule</> : <><Play size={15} /> Resume Schedule</>}
                 </button>
                 <button className="button secondary" disabled={busy || loading} onClick={() => setEditing(true)}>Edit Schedule</button>
-              </div>
+              </div>}
             </section>
           )}
-          {(!schedule || editing) && (options.eligible_releases.length ? (
+          {editable && (!schedule || editing) && (options.eligible_releases.length ? (
             <ScheduleForm schedule={schedule} features={features} options={options} busy={busy || loading}
               save={(payload) => void action(feature + "/schedule", "PUT", payload)}
               close={() => { setError(""); setEditing(false); }} />
           ) : <p className="empty-panel">Verify a release in Releases to configure a schedule.</p>)}
+          {!editable && !schedule && <p className="empty-panel">No schedule configured.</p>}
 
           {schedule && (
             <>
               <div className="section-heading"><h3>Execution queue</h3></div>
-              {dispatches.length === 0 && <p className="empty-panel">No requests yet. Use Run Now or wait for the next slot.</p>}
+              {dispatches.length === 0 && <p className="empty-panel">No execution requests yet.</p>}
               {dispatches.map((row) => (
                 <article className="panel" key={row.id}>
                   <div className="item-heading">
@@ -219,7 +220,7 @@ export function ScheduleWorkbench({ featureId }: { featureId: string }) {
                       <li key={input.feature_id}>{features.find((item) => item.id === input.feature_id)?.title ?? input.feature_id} · run #{input.run_id}</li>
                     ))}
                   </ul>}
-                  {row.status === "queued" && <button className="button secondary task-action" disabled={busy || loading}
+                  {editable && row.status === "queued" && <button className="button secondary task-action" disabled={busy || loading}
                     onClick={() => void action("/schedule-dispatches/" + row.id + "/cancel", "POST")}>Cancel Request</button>}
                 </article>
               ))}

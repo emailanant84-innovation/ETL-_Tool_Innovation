@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, update
 
 from etl_workbench import models as m
+from etl_workbench.auth import OPERATOR
 from etl_workbench.database import Db, require
 from etl_workbench.pipeline import passing_verification, run_status
 from etl_workbench.scheduler import (
@@ -131,14 +132,13 @@ def set_schedule_state(db: Db, schedule: m.PipelineSchedule, enabled: bool) -> N
     )
 
 
-@router.put("/features/{feature_id}/schedule", response_model=ScheduleView)
+@router.put("/features/{feature_id}/schedule", response_model=ScheduleView, dependencies=[OPERATOR])
 def save_schedule(feature_id: UUID, payload: ScheduleWrite, db: Db):
     lock_scheduler(db)
     require(db, m.Feature, feature_id)
     release = require(db, m.Release, payload.release_id)
     if (
         release.feature_id != feature_id
-        or release.approved_at is None
         or db.scalar(passing_verification().where(m.Release.id == release.id).limit(1)) is None
     ):
         raise HTTPException(422, "Choose a release from this feature with passing verification.")
@@ -165,7 +165,9 @@ def save_schedule(feature_id: UUID, payload: ScheduleWrite, db: Db):
     return schedule
 
 
-@router.patch("/features/{feature_id}/schedule/state", response_model=ScheduleView)
+@router.patch(
+    "/features/{feature_id}/schedule/state", response_model=ScheduleView, dependencies=[OPERATOR]
+)
 def change_schedule_state(feature_id: UUID, payload: ScheduleState, db: Db):
     lock_scheduler(db)
     schedule = require_schedule(db, feature_id)
@@ -174,7 +176,12 @@ def change_schedule_state(feature_id: UUID, payload: ScheduleState, db: Db):
     return schedule
 
 
-@router.post("/features/{feature_id}/schedule/queue", status_code=201, response_model=DispatchView)
+@router.post(
+    "/features/{feature_id}/schedule/queue",
+    status_code=201,
+    response_model=DispatchView,
+    dependencies=[OPERATOR],
+)
 def queue_manual(feature_id: UUID, db: Db):
     lock_scheduler(db)
     schedule = require_schedule(db, feature_id)
@@ -186,7 +193,11 @@ def queue_manual(feature_id: UUID, db: Db):
     return dispatch_view(request)
 
 
-@router.post("/schedule-dispatches/{dispatch_id}/cancel", response_model=DispatchView)
+@router.post(
+    "/schedule-dispatches/{dispatch_id}/cancel",
+    response_model=DispatchView,
+    dependencies=[OPERATOR],
+)
 def cancel_dispatch(dispatch_id: UUID, db: Db):
     lock_scheduler(db)
     request = require(db, m.ScheduleDispatch, dispatch_id)

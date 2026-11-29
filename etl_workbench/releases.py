@@ -9,6 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from etl_workbench import models as m
 from etl_workbench import schemas as s
+from etl_workbench.auth import APPROVER, AUTHOR, Actor
 from etl_workbench.database import Db, require
 from etl_workbench.git_source import (
     GitSource,
@@ -27,7 +28,10 @@ Git = Annotated[GitSource, Depends(configured_git_source)]
 
 
 @router.post(
-    "/requirements/{requirement_id}/code-links", status_code=201, response_model=s.CodeLinkView
+    "/requirements/{requirement_id}/code-links",
+    status_code=201,
+    response_model=s.CodeLinkView,
+    dependencies=[AUTHOR],
 )
 def create_code_link(requirement_id: UUID, payload: s.CodeLinkCreate, db: Db, git: Git):
     requirement = require(db, m.StorySubtask, requirement_id)
@@ -83,7 +87,11 @@ def list_releases(feature_id: UUID, db: Db):
     return db.scalars(
         select(m.Release)
         .where(m.Release.feature_id == feature_id)
-        .options(selectinload(m.Release.checks))
+        .options(
+            selectinload(m.Release.checks),
+            selectinload(m.Release.authorization).joinedload(m.ReleaseAuthorization.submitter),
+            selectinload(m.Release.authorization).joinedload(m.ReleaseAuthorization.approver),
+        )
         .order_by(m.Release.created_at.desc(), m.Release.id)
     ).all()
 
@@ -93,8 +101,9 @@ def list_releases(feature_id: UUID, db: Db):
     status_code=201,
     response_model=s.ReleaseView,
     response_model_exclude_unset=True,
+    dependencies=[AUTHOR],
 )
-def create_release(feature_id: UUID, payload: s.ReleaseCreate, db: Db, git: Git):
+def create_release(feature_id: UUID, payload: s.ReleaseCreate, db: Db, git: Git, actor: Actor):
     require(db, m.Feature, feature_id)
     if not (
         payload.job_path.endswith(".py")
@@ -167,6 +176,7 @@ def create_release(feature_id: UUID, payload: s.ReleaseCreate, db: Db, git: Git)
         version=payload.version,
         manifest=manifest,
         manifest_sha256=sha256(canonical_json(manifest)),
+        authorization=m.ReleaseAuthorization(submitted_by=actor.id, submitted_at=datetime.now(UTC)),
     )
     db.add(release)
     try:
@@ -178,21 +188,56 @@ def create_release(feature_id: UUID, payload: s.ReleaseCreate, db: Db, git: Git)
 
 
 @router.post(
+    "/releases/{release_id}/submit",
+    response_model=s.ReleaseView,
+    response_model_exclude_unset=True,
+    dependencies=[AUTHOR],
+)
+def submit_legacy_release(release_id: UUID, db: Db, actor: Actor):
+    release = require(db, m.Release, release_id)
+    if release.authorization is not None:
+        raise HTTPException(409, "This release has already been submitted.")
+    release.authorization = m.ReleaseAuthorization(
+        submitted_by=actor.id,
+        submitted_at=datetime.now(UTC),
+        legacy_approved_at=release.approved_at,
+    )
+    release.approved_at = None
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "This release has already been submitted.") from exc
+    return release
+
+
+@router.post(
     "/releases/{release_id}/approve",
     response_model=s.ReleaseView,
     response_model_exclude_unset=True,
+    dependencies=[APPROVER],
 )
-def approve_release(release_id: UUID, payload: s.ReleaseApprove, db: Db):
+def approve_release(release_id: UUID, payload: s.ReleaseApprove, db: Db, actor: Actor):
     release = require(db, m.Release, release_id)
+    authorization = release.authorization
+    if authorization is None:
+        raise HTTPException(409, "An author must submit the release for independent approval.")
+    if authorization.submitted_by == actor.id:
+        raise HTTPException(403, "A different operator must approve this release.")
     if (
         release.manifest_sha256 != payload.manifest_sha256
         or sha256(canonical_json(release.manifest)) != payload.manifest_sha256
     ):
         raise HTTPException(409, "The release manifest does not match the reviewed fingerprint.")
-    db.execute(
-        update(m.Release)
-        .where(m.Release.id == release_id, m.Release.approved_at.is_(None))
-        .values(approved_at=datetime.now(UTC))
+    result = db.execute(
+        update(m.ReleaseAuthorization)
+        .where(
+            m.ReleaseAuthorization.release_id == release_id,
+            m.ReleaseAuthorization.approved_by.is_(None),
+        )
+        .values(approved_by=actor.id, approved_manifest_sha256=payload.manifest_sha256)
     )
+    if result.rowcount:
+        release.approved_at = datetime.now(UTC)
     db.commit()
     return release

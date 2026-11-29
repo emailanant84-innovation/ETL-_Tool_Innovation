@@ -141,13 +141,14 @@ function FindingForm({ result, save, busy }: { result: Result; save: (payload: o
   );
 }
 
-function ResultCard({ result, title, openRequirement, openDataset, save, busy }: {
+function ResultCard({ result, title, openRequirement, openDataset, save, busy, canTriage }: {
   result: Result;
   title: string | undefined;
   openRequirement: (id: string) => void;
   openDataset: (id: string) => void;
   save: (id: string, payload: object) => void;
   busy: boolean;
+  canTriage: boolean;
 }) {
   const [showEvidence, setShowEvidence] = useState(false);
   return (
@@ -165,6 +166,8 @@ function ResultCard({ result, title, openRequirement, openDataset, save, busy }:
         <dt>Severity</dt><dd>{result.severity === "blocking" ? "Blocking" : "Warning"}</dd>
         <dt>Release</dt><dd>{result.release_version}</dd>
         <dt>Candidate SHA-256</dt><dd className="code">{result.output_sha256}</dd>
+        {!canTriage && result.assignee && <><dt>Assignee</dt><dd>{result.assignee}</dd></>}
+        {!canTriage && result.note && <><dt>Review note</dt><dd>{result.note}</dd></>}
         {result.sample_rows.length > 0 && <><dt>Sample row positions</dt><dd>{result.sample_rows.join(", ")}</dd></>}
       </dl>
       <div className="mapping-actions">
@@ -185,16 +188,18 @@ function ResultCard({ result, title, openRequirement, openDataset, save, busy }:
         )}
       </div>
       {showEvidence && <TablePreview path={"/quality/results/" + result.id + "/evidence"} label="Candidate evidence" />}
-      {result.finding_state && <FindingForm key={result.revision} result={result} busy={busy} save={(payload) => save(result.id, payload)} />}
+      {canTriage && result.finding_state && <FindingForm key={result.revision} result={result} busy={busy} save={(payload) => save(result.id, payload)} />}
     </details>
   );
 }
 
-export function QualityWorkbench({ featureId, requirements, openDataset, openRequirement }: {
+export function QualityWorkbench({ featureId, requirements, openDataset, openRequirement, canAuthor, canTriage }: {
   featureId: string;
   requirements: Requirement[];
   openDataset: (id: string) => void;
   openRequirement: (id: string) => void;
+  canAuthor: boolean;
+  canTriage: boolean;
 }) {
   const [policies, setPolicies] = useState<Policy[]>([]);
   const [results, setResults] = useState<Result[]>([]);
@@ -252,20 +257,20 @@ export function QualityWorkbench({ featureId, requirements, openDataset, openReq
     <section aria-labelledby="quality-heading">
       <div className="section-heading">
         <h2 id="quality-heading">Quality policies</h2>
-        <button className="button primary" disabled={!!edit || loading} onClick={() => setEdit({ from: null })}>
+        {canAuthor && <button className="button primary" disabled={!!edit || loading} onClick={() => setEdit({ from: null })}>
           <Plus size={15} /> New Policy
-        </button>
+        </button>}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       {loading && <p className="muted" role="status">Loading quality results…</p>}
       {edit && <PolicyEditor from={edit.from} requirements={requirements} busy={busy}
         save={(payload) => void savePolicy(payload)} close={() => { setError(""); setEdit(null); }} />}
-      {!loading && !policies.length && <p className="empty-panel">Create a policy to review curated output before publication.</p>}
+      {!loading && !policies.length && <p className="empty-panel">No quality policies yet.</p>}
       {policies.map((policy) => (
         <details className="panel release-card quality-result" key={policy.id}>
           <summary><strong>{versionLabel(policy)}</strong><span className="muted">{policy.rules.length} rules</span></summary>
           <ul>{policy.rules.map((rule) => <li key={rule.key}>{rule.title} · {kinds[rule.kind]} · {rule.severity}</li>)}</ul>
-          <button className="button secondary" disabled={!!edit} onClick={() => setEdit({ from: policy })}>Create Policy Version</button>
+          {canAuthor && <button className="button secondary" disabled={!!edit} onClick={() => setEdit({ from: policy })}>Create Policy Version</button>}
         </details>
       ))}
 
@@ -284,7 +289,7 @@ export function QualityWorkbench({ featureId, requirements, openDataset, openReq
       {!loading && !visible.length && <p className="empty-panel">No matching quality results.</p>}
       {visible.map((item) => <ResultCard key={item.id} result={item}
         title={requirements.find((requirement) => requirement.id === item.requirement_id)?.title}
-        openRequirement={openRequirement} openDataset={openDataset} busy={busy}
+        openRequirement={openRequirement} openDataset={openDataset} busy={busy} canTriage={canTriage}
         save={(id, payload) => void saveFinding(id, payload)} />)}
     </section>
   );

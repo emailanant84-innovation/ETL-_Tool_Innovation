@@ -9,6 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from etl_workbench import ingestion
 from etl_workbench import models as m
+from etl_workbench.auth import OPERATOR, VALIDATOR
 from etl_workbench.database import Db, require
 from etl_workbench.git_source import sha256
 from etl_workbench.managed_spec import ChangeDelivery, ManagedFeedSettings
@@ -96,6 +97,7 @@ def list_sources(feature_id: UUID, db: Db):
     "/features/{feature_id}/ingestion/sources",
     status_code=201,
     response_model=SourceView,
+    dependencies=[OPERATOR],
 )
 def create_source(feature_id: UUID, payload: SourceCreate, db: Db):
     require(db, m.Feature, feature_id)
@@ -151,6 +153,7 @@ def source_details(source_id: UUID, db: Db):
         202: {"description": "Header change held for review"},
         200: {"description": "Replay"},
     },
+    dependencies=[OPERATOR],
 )
 def submit_batch(
     source_id: UUID,
@@ -178,7 +181,9 @@ def submit_batch(
     return receipt
 
 
-@router.post("/ingestion/receipts/{receipt_id}/review", response_model=ReceiptView)
+@router.post(
+    "/ingestion/receipts/{receipt_id}/review", response_model=ReceiptView, dependencies=[VALIDATOR]
+)
 def review_receipt(receipt_id: UUID, payload: ReceiptReview, db: Db):
     initial = require(db, m.IngestionReceipt, receipt_id)
     source = ingestion.lock_source(db, initial.source_id)

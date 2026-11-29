@@ -36,8 +36,8 @@ const statusLabels = {
 };
 const statusClasses = { running: "in_progress", succeeded: "complete", failed: "failed", interrupted: "blocked" };
 
-export function DevelopmentPipeline({ featureId, initialBatchId = "" }: {
-  featureId: string; initialBatchId?: string;
+export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload }: {
+  featureId: string; initialBatchId?: string; canUpload: boolean;
 }) {
   const [pipeline, setPipeline] = useState<Pipeline | null>(null);
   const [batchId, setBatchId] = useState(initialBatchId);
@@ -97,12 +97,12 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "" }: {
         </button>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
-      <form className="panel pipeline-upload" onSubmit={(event) => void upload(event)}>
+      {canUpload && <form className="panel pipeline-upload" onSubmit={(event) => void upload(event)}>
         <label>CSV batch<input name="batch" type="file" accept=".csv,text/csv" required /></label>
         <button className="button primary" disabled={uploading || loading}>
           <Upload size={15} /> {uploading ? "Uploading…" : "Land Batch"}
         </button>
-      </form>
+      </form>}
       {loading && <p className="muted" role="status">Loading pipeline…</p>}
       {pipeline && (
         <>
