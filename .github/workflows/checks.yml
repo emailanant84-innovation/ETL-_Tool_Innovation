@@ -67,6 +67,7 @@ jobs:
           export ETL_TEST_SPARK_IMAGE_ID="$(docker image inspect --format '{{.Id}}' spark:4.3.0-python3)"
           uv run --locked pytest tests/test_release_verification.py -k approved_pyspark_release
           uv run --locked pytest tests/test_script_execution.py
+          uv run --locked pytest tests/test_pipeline_stop.py
 
   lakehouse:
     runs-on: ubuntu-latest

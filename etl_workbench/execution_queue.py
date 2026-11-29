@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, select, update
 from sqlalchemy.orm import Session
 
 from etl_workbench import models as m
@@ -125,12 +125,19 @@ def finish(
 ) -> None:
     """Commit the result and request together, provided the claim is still current."""
     now = datetime.now(UTC)
+    claimed = (
+        m.ExecutionRequest.state.in_((m.ExecutionState.RUNNING, m.ExecutionState.INTERRUPTED))
+        if state == m.ExecutionState.CANCELLED
+        else and_(
+            m.ExecutionRequest.state == m.ExecutionState.RUNNING,
+            m.ExecutionRequest.started_at > now - pipeline.RUN_WINDOW,
+        )
+    )
     changed = db.execute(
         update(m.ExecutionRequest)
         .where(
             m.ExecutionRequest.id == request_id,
-            m.ExecutionRequest.state == m.ExecutionState.RUNNING,
-            m.ExecutionRequest.started_at > now - pipeline.RUN_WINDOW,
+            claimed,
         )
         .values(state=state, detail=detail[:200], finished_at=now, release_check_id=check_id)
     )
@@ -194,11 +201,12 @@ def process_next(
         finish(db, request_id, state, check.detail, check_id=check.id)
 
     def record_run(result: m.PipelineRun) -> None:
-        state = (
-            m.ExecutionState.SUCCEEDED
-            if result.status == m.PipelineStatus.SUCCEEDED
-            else m.ExecutionState.FAILED
-        )
+        if pipeline.run_status(result) == "stopped":
+            state = m.ExecutionState.CANCELLED
+        elif result.status == m.PipelineStatus.SUCCEEDED:
+            state = m.ExecutionState.SUCCEEDED
+        else:
+            state = m.ExecutionState.FAILED
         finish(db, request_id, state, result.detail)
 
     try:

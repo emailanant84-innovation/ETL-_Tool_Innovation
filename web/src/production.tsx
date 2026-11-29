@@ -172,7 +172,7 @@ export function ProductionPipeline({ featureId, operator }: { featureId: string;
             <ExecutionRequestList items={queue.items} busy={queue.saving} cancel={operator ? queue.cancel : undefined} />
           </section>
           <div className="section-heading"><h3>Production runs</h3></div>
-          <PipelineRunList featureId={featureId} runs={data.runs} openOutput={(id) => {
+          <PipelineRunList featureId={featureId} runs={data.runs} operator={operator} refresh={refresh} openOutput={(id) => {
             setHistoricalRun(id);
             document.getElementById("production-output")?.scrollIntoView({ block: "start" });
           }} />

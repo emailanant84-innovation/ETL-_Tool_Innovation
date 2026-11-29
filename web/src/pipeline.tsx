@@ -4,6 +4,7 @@ import { TablePreview } from "./data-preview";
 import { ExecutionRequestList, useExecutionRequests } from "./execution-queue";
 import { api } from "./model";
 import { PipelineRunFlow } from "./pipeline-run-flow";
+import { StopRunButton } from "./stop-run";
 
 export type Batch = { id: string; filename: string; sha256: string; row_count: number };
 export type PipelineRun = {
@@ -19,11 +20,14 @@ export type PipelineRun = {
   image_id: string;
   started_at: string;
   finished_at: string | null;
-  status: "running" | "succeeded" | "failed" | "interrupted";
+  status: "running" | "stopping" | "stopped" | "succeeded" | "failed" | "interrupted";
   detail: string;
   output_rows: number | null;
   output_sha256: string | null;
   mapping_version: string | null;
+  can_stop: boolean;
+  stop_requested_by: string | null;
+  stop_requested_at: string | null;
 };
 type Pipeline = {
   batches: Batch[];
@@ -33,11 +37,16 @@ type Pipeline = {
 };
 const statusLabels = {
   running: "Running",
+  stopping: "Stopping",
+  stopped: "Stopped",
   succeeded: "Succeeded",
   failed: "Failed",
   interrupted: "Interrupted",
 };
-const statusClasses = { running: "in_progress", succeeded: "complete", failed: "failed", interrupted: "blocked" };
+const statusClasses = {
+  running: "in_progress", stopping: "in_progress", stopped: "blocked",
+  succeeded: "complete", failed: "failed", interrupted: "blocked",
+};
 
 export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload }: {
   featureId: string; initialBatchId?: string; canUpload: boolean;
@@ -69,6 +78,11 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload 
   const latest = pipeline?.latest_published_run_id;
   const displayedRun = historicalRun ?? latest;
 
+  function reload() {
+    queue.refresh();
+    setRefresh((value) => value + 1);
+  }
+
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -96,7 +110,7 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload 
       <div className="section-heading">
         <h2 id="pipeline-heading">Development pipeline</h2>
         <button className="icon-button" aria-label="Refresh pipeline" disabled={loading || uploading}
-          onClick={() => { setError(""); queue.refresh(); setRefresh((value) => value + 1); }}>
+          onClick={() => { setError(""); reload(); }}>
           <RefreshCw size={15} />
         </button>
       </div>
@@ -171,7 +185,7 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload 
               cancel={canUpload ? queue.cancel : undefined} />
           </section>
           <div className="section-heading"><h3>Pipeline runs</h3></div>
-          <PipelineRunList featureId={featureId} runs={pipeline.runs} openOutput={(id) => {
+          <PipelineRunList featureId={featureId} runs={pipeline.runs} operator={canUpload} refresh={reload} openOutput={(id) => {
             setHistoricalRun(id);
             document.getElementById("curated-heading")?.scrollIntoView({ block: "start" });
           }} />
@@ -181,11 +195,20 @@ export function DevelopmentPipeline({ featureId, initialBatchId = "", canUpload 
   );
 }
 
-export function PipelineRunList({ featureId, runs, openOutput }: {
+export function PipelineRunList({ featureId, runs, operator, refresh, openOutput }: {
   featureId: string;
   runs: PipelineRun[];
+  operator: boolean;
+  refresh: () => void;
   openOutput: (id: number) => void;
 }) {
+  const stopping = runs.some((run) => run.status === "stopping");
+  useEffect(() => {
+    if (!stopping) return;
+    const timer = window.setTimeout(refresh, 2000);
+    return () => window.clearTimeout(timer);
+  }, [stopping, refresh]);
+
   return (
     <>
     {runs.length === 0 && <p className="empty-panel">No pipeline runs yet.</p>}
@@ -208,12 +231,14 @@ export function PipelineRunList({ featureId, runs, openOutput }: {
           <dt>Verification check</dt><dd className="code">{run.verification_id}</dd>
           <dt>Started</dt><dd>{new Date(run.started_at).toLocaleString()}</dd>
           {run.finished_at && <><dt>Finished</dt><dd>{new Date(run.finished_at).toLocaleString()}</dd></>}
+          {run.stop_requested_at && <><dt>Stop requested</dt><dd>{run.stop_requested_by} · {new Date(run.stop_requested_at).toLocaleString()}</dd></>}
           {run.output_sha256 && <><dt>Output SHA-256</dt><dd className="code">{run.output_sha256}</dd></>}
         </dl>
         <div className="mapping-actions">
           {run.status === "succeeded" && (
             <button className="button secondary" onClick={() => openOutput(run.id)}>View Curated Output</button>
           )}
+          {operator && run.can_stop && <StopRunButton featureId={featureId} runId={run.id} onChanged={refresh} />}
           <PipelineRunFlow featureId={featureId} runId={run.id} status={run.status} />
         </div>
       </details>

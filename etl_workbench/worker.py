@@ -7,7 +7,7 @@ from functools import partial
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from etl_workbench import execution_queue, models, scheduler, script_execution
+from etl_workbench import execution_queue, models, pipeline, scheduler, script_execution
 from etl_workbench.database import build_engine, database_url
 from etl_workbench.git_source import configured_git_source
 
@@ -54,7 +54,7 @@ def main():
                         )
                     elif isinstance(result, int):
                         run = db.get(models.PipelineRun, result)
-                        print(f"Run #{result} {run.status.value}: {run.detail}", flush=True)
+                        print(f"Run #{result} {pipeline.run_status(run)}: {run.detail}", flush=True)
                         failed = run.status != models.PipelineStatus.SUCCEEDED
             except OperationalError:
                 if args.once:

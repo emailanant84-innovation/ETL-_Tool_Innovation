@@ -4,14 +4,21 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, JsonValue
 from sqlalchemy import select
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import contains_eager, joinedload
 
 from etl_workbench import models as m
-from etl_workbench.auth import OPERATOR
+from etl_workbench.auth import OPERATOR, Actor
 from etl_workbench.database import Db, require
 from etl_workbench.git_source import sha256
 from etl_workbench.mapping_engine import MAX_CSV_BYTES, parse_csv
-from etl_workbench.pipeline import land_batch, passing_verification, run_status
+from etl_workbench.pipeline import (
+    StopConflict,
+    land_batch,
+    passing_verification,
+    request_stop,
+    run_detail,
+    run_status,
+)
 from etl_workbench.schemas import Record, Timestamp
 
 router = APIRouter(prefix="/api", tags=["Development pipeline"])
@@ -45,6 +52,9 @@ class RunView(BaseModel):
     output_rows: int | None
     output_sha256: str | None
     mapping_version: str | None
+    can_stop: bool
+    stop_requested_by: str | None
+    stop_requested_at: Timestamp | None
 
 
 class EligibleRelease(Record):
@@ -102,6 +112,8 @@ def upload_batch(
 
 def run_view(run: m.PipelineRun) -> RunView:
     mapping = run.release.manifest.get("mapping")
+    status = run_status(run)
+    control = run.control
     return RunView(
         id=run.id,
         batch_id=run.batch_id,
@@ -115,11 +127,14 @@ def run_view(run: m.PipelineRun) -> RunView:
         image_id=run.release.manifest["image_id"],
         started_at=run.started_at,
         finished_at=run.finished_at,
-        status=run_status(run),
-        detail=run.detail,
+        status=status,
+        detail=run_detail(run, status),
         output_rows=run.output_rows,
         output_sha256=run.output_sha256,
         mapping_version=f"{mapping['name']} · {mapping['version']}" if mapping else None,
+        can_stop=status == "running" and control is not None,
+        stop_requested_by=control.requester.username if control and control.requester else None,
+        stop_requested_at=control.requested_at if control else None,
     )
 
 
@@ -137,9 +152,45 @@ def run_summaries(feature_id: UUID):
         select(m.PipelineRun)
         .join(m.PipelineRun.batch)
         .where(m.RawBatch.feature_id == feature_id)
-        .options(joinedload(m.PipelineRun.batch), joinedload(m.PipelineRun.release))
+        .options(
+            joinedload(m.PipelineRun.batch),
+            joinedload(m.PipelineRun.release),
+            joinedload(m.PipelineRun.control).joinedload(m.PipelineRunControl.requester),
+        )
         .order_by(m.PipelineRun.id.desc())
     )
+
+
+def feature_run(db: Db, feature_id: UUID, run_id: int) -> m.PipelineRun:
+    run = db.scalar(
+        select(m.PipelineRun)
+        .join(m.PipelineRun.batch)
+        .where(m.PipelineRun.id == run_id, m.RawBatch.feature_id == feature_id)
+        .options(
+            contains_eager(m.PipelineRun.batch),
+            joinedload(m.PipelineRun.release),
+            joinedload(m.PipelineRun.flow_trace),
+            joinedload(m.PipelineRun.control),
+        )
+    )
+    if run is None:
+        raise HTTPException(404, "Pipeline run not found in this feature.")
+    return run
+
+
+@router.post(
+    "/features/{feature_id}/pipeline/runs/{run_id}/stop",
+    status_code=202,
+    response_model=RunView,
+    dependencies=[OPERATOR],
+)
+def stop_pipeline_run(feature_id: UUID, run_id: int, db: Db, actor: Actor):
+    run = feature_run(db, feature_id, run_id)
+    try:
+        request_stop(db, run, actor.id)
+    except StopConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return run_view(run)
 
 
 @router.get("/features/{feature_id}/pipeline", response_model=PipelineView)

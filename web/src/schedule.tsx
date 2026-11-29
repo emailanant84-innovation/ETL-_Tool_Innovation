@@ -1,6 +1,7 @@
 import { Pause, Play, RefreshCw } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "./model";
+import { StopRunButton } from "./stop-run";
 
 type Feature = { id: string; title: string };
 type Batch = { id: string; filename: string; sha256: string };
@@ -23,19 +24,20 @@ type Dispatch = {
   automatic: boolean;
   due_at: string;
   deployment_id: number | null;
-  status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted";
+  status: "queued" | "running" | "stopping" | "stopped" | "succeeded" | "failed" | "cancelled" | "interrupted";
   detail: string;
   pipeline_run_id: number | null;
   upstream_runs: { feature_id: string; run_id: number }[];
+  can_stop: boolean;
 };
 type Overview = { schedule: Schedule | null; dispatches: Dispatch[] };
 
 const dispatchLabels = {
-  queued: "Queued", running: "Running", succeeded: "Succeeded",
+  queued: "Queued", running: "Running", stopping: "Stopping", stopped: "Stopped", succeeded: "Succeeded",
   failed: "Failed", cancelled: "Cancelled", interrupted: "Interrupted",
 };
 const statusClasses = {
-  queued: "todo", running: "in_progress", succeeded: "complete",
+  queued: "todo", running: "in_progress", stopping: "in_progress", stopped: "blocked", succeeded: "complete",
   failed: "failed", cancelled: "blocked", interrupted: "blocked",
 };
 
@@ -160,7 +162,12 @@ export function ScheduleWorkbench({ featureId, editable, production }: {
 
   const schedule = overview?.schedule ?? null;
   const dispatches = overview?.dispatches ?? [];
-  const active = dispatches.some((row) => row.status === "queued" || row.status === "running");
+  const active = dispatches.some((row) => ["queued", "running", "stopping"].includes(row.status));
+  useEffect(() => {
+    if (!active || loading || editing || busy) return;
+    const timer = window.setTimeout(() => setRefresh((value) => value + 1), 3000);
+    return () => window.clearTimeout(timer);
+  }, [active, loading, editing, busy]);
 
   return (
     <section aria-labelledby="schedule-heading">
@@ -240,6 +247,10 @@ export function ScheduleWorkbench({ featureId, editable, production }: {
                   </ul>}
                   {editable && row.status === "queued" && <button className="button secondary task-action" disabled={busy || loading}
                     onClick={() => void action("/schedule-dispatches/" + row.id + "/cancel", "POST")}>Cancel Request</button>}
+                  {editable && row.can_stop && row.pipeline_run_id !== null && (
+                    <StopRunButton featureId={featureId} runId={row.pipeline_run_id}
+                      onChanged={() => setRefresh((value) => value + 1)} />
+                  )}
                 </article>
               ))}
             </>

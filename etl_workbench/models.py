@@ -333,6 +333,7 @@ class PipelineRun(Base):
     batch: Mapped["RawBatch"] = relationship()
     release: Mapped["Release"] = relationship()
     flow_trace: Mapped["PipelineRunTrace | None"] = relationship()
+    control: Mapped["PipelineRunControl | None"] = relationship()
 
 
 class PipelineRunTrace(Base):
@@ -349,6 +350,24 @@ class PipelineRunTrace(Base):
     failed_stage: Mapped[PipelineStage | None] = mapped_column(
         DatabaseEnum(PipelineStage, native_enum=False, create_constraint=True),
     )
+
+
+class PipelineRunControl(Base):
+    __tablename__ = "pipeline_run_controls"
+    __table_args__ = (
+        CheckConstraint(
+            "(requested_by IS NULL) = (requested_at IS NULL)", name="ck_pipeline_stop_request"
+        ),
+        CheckConstraint(
+            "stopped_at IS NULL OR requested_at IS NOT NULL", name="ck_pipeline_stop_acknowledged"
+        ),
+    )
+
+    run_id: Mapped[int] = mapped_column(ForeignKey("pipeline_runs.id"), primary_key=True)
+    requested_by: Mapped[UUID | None] = mapped_column(ForeignKey("operator_accounts.id"))
+    requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requester: Mapped["OperatorAccount | None"] = relationship()
 
 
 class ReferenceVersion(Item, Base):
@@ -662,6 +681,7 @@ class ExecutionRequest(Item, Base):
     batch: Mapped["RawBatch | None"] = relationship()
     requester: Mapped["OperatorAccount"] = relationship()
     deployment: Mapped["ProductionDeployment | None"] = relationship()
+    run: Mapped["PipelineRun | None"] = relationship()
 
 
 class ScriptExecution(Item, Base):

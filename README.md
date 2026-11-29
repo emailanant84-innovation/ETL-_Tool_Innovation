@@ -40,7 +40,7 @@ All signed-in users can read the workspace. The server checks roles for changes.
 | `viewer` | Read features, evidence, and pipeline data |
 | `author` | Edit delivery work, create drafts, code links, mappings, lookup versions, quality policies, and release candidates, and publish review branches |
 | `validator` | Manage validation and script evidence, triage quality findings, review held deliveries, and queue or cancel fixture checks and validation scripts |
-| `operator` | Configure ingestion, land batches, manage schedules, submit or cancel queued runs, and promote and activate reviewed releases |
+| `operator` | Configure ingestion, land batches, manage schedules, submit and stop runs, and promote and activate reviewed releases |
 | `approver` | Approve release manifests and committed validation scripts submitted by a different account |
 
 Repeat `--role` to assign multiple roles to one account. Use `python -m etl_workbench.operators rotate <username>` to issue a replacement token or `disable <username>` to revoke access. Both commands revoke browser sessions. Browser sessions last eight hours. Serve shared deployments over HTTPS so that browser session cookies are marked Secure.
@@ -151,6 +151,14 @@ The development worker uses UTC intervals, coalesces overdue slots, and allows o
 In **Production**, expand **Production schedule** to set an interval, priority, source batch policy, and upstream dependencies. The production worker picks the active deployment when it queues each request. **Run Now** submits one request with the saved settings, even while the interval is paused. **Pause Schedule** cancels queued automatic requests, and **Cancel Request** cancels an individual queued request.
 
 Each production dependency requires a fresh successful output from the upstream feature's active deployment. The dispatch records the upstream run IDs and the deployment selected for its own run. A deployment change before launch fails the superseded request. Subsequent requests use the new deployment, and already-running jobs keep their original deployment and output history.
+
+## Stop an active pipeline run
+
+Operators can select **Stop Run** in a running attempt's details in **Pipeline** or **Production**, or on its request in **Schedule**. **Stopping** means the workbench recorded the request and the worker is handling it. **Stopped** means the worker acknowledged it. Run details retain the requesting operator and timestamp.
+
+The worker removes the run's Spark container and prevents a stopped attempt from publishing. The prior successful output remains available. A stop applies to one attempt. Use **Pause Schedule** to suspend future automatic requests. **Cancel Request** handles work still in the queue.
+
+Apply migration `0021` before upgrading the workers and API. Attempts started by an upgraded worker support active stops.
 
 ## Archive datasets in Iceberg
 

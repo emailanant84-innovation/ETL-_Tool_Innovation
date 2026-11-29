@@ -5,7 +5,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,52 @@ from etl_workbench.release_contract import fingerprint_rows
 from etl_workbench.schemas import ReleaseManifest, as_utc
 
 RUN_WINDOW = timedelta(seconds=verify_release.TIMEOUT_SECONDS + 45)
+STOPPING = "Stop requested. Waiting for the worker to stop this run."
+STOPPED = "Stopped by an operator before publication."
+
+
+class StopRequested(RuntimeError):
+    pass
+
+
+class StopConflict(ValueError):
+    pass
+
+
+def lock_run(db: Session, run_id: int) -> None:
+    # Serialize stop and publication without locking other runs on PostgreSQL.
+    db.execute(
+        update(m.PipelineRun)
+        .where(m.PipelineRun.id == run_id)
+        .values(status=m.PipelineRun.status)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def request_stop(db: Session, run: m.PipelineRun, actor_id: UUID) -> None:
+    lock_run(db, run.id)
+    db.refresh(run)
+    control = run.control
+    if control is None:
+        raise StopConflict("This run started on a worker without stop support.")
+    if control.requested_at is not None:
+        db.commit()
+        return
+    if run_status(run) != "running":
+        raise StopConflict("Only an active run can be stopped.")
+    control.requested_by = actor_id
+    control.requested_at = datetime.now(UTC)
+    db.commit()
+
+
+def check_stop(db: Session, run_id: int) -> None:
+    # Keep the polling session separate from the worker's result transaction.
+    with Session(db.get_bind()) as observer:
+        requested_at = observer.scalar(
+            select(m.PipelineRunControl.requested_at).where(m.PipelineRunControl.run_id == run_id)
+        )
+        if requested_at is not None:
+            raise StopRequested(STOPPED)
 
 
 def prepare_raw_batch(feature_id: UUID, filename: str, content: bytes) -> m.RawBatch:
@@ -140,6 +186,7 @@ def stage_run(
         started_at=started_at,
         detail="Running PySpark.",
         flow_trace=m.PipelineRunTrace(),
+        control=m.PipelineRunControl(),
     )
     db.add(run)
     return run, manifest
@@ -155,13 +202,21 @@ def execute_run(
 ) -> m.PipelineRun:
     started_at = as_utc(run.started_at)
     content, digest = run.batch.content, run.batch.sha256
-    trace = run.flow_trace
+    run_id, trace, control = run.id, run.flow_trace, run.control
     # Release the database connection and transaction before waiting on Spark.
     db.commit()
 
     stage = m.PipelineStage.RAW
     mapped = candidate = interruption = None
+    failure_stage = None
+    quality_results = []
+    cleanup_failed = False
+
+    def observe_stop() -> None:
+        check_stop(db, run_id)
+
     try:
+        observe_stop()
         if sha256(content) != digest:
             raise verify_release.VerificationError("The raw batch fingerprint has changed.")
         stage = m.PipelineStage.MAPPING
@@ -170,54 +225,64 @@ def execute_run(
             mapped = source, sha256(source)
         stage = m.PipelineStage.SPARK
         with verify_release.prepared_job(git, manifest, source) as directory:
-            output = verify_release.container_rows(directory, manifest.image_id)
+            output = verify_release.container_rows(directory, manifest.image_id, observe_stop)
         candidate = output, fingerprint_rows(output)
         stage = m.PipelineStage.QUALITY
-        quality_results = record_quality(db, run.id, output, manifest)
+        quality_results = evaluate_quality(output, manifest.quality_policy)
         stage = m.PipelineStage.PUBLICATION
         if datetime.now(UTC) >= started_at + RUN_WINDOW:
             raise verify_release.VerificationError("The run expired before publication.")
+    except StopRequested:
+        status, detail = m.PipelineStatus.FAILED, STOPPED
     except (GitUnavailable, OSError, ValueError, verify_release.VerificationError) as exc:
-        if trace is not None:
-            trace.failed_stage = stage
-        run.status = m.PipelineStatus.FAILED
-        run.detail = (
+        cleanup_failed = isinstance(exc, verify_release.ContainerCleanupError)
+        failure_stage = stage
+        status = m.PipelineStatus.FAILED
+        detail = (
             "Could not prepare the batch files." if isinstance(exc, OSError) else str(exc)[:200]
         )
     except KeyboardInterrupt as exc:
         interruption = exc
-        if trace is not None:
-            trace.failed_stage = stage
-        run.status = m.PipelineStatus.FAILED
-        run.detail = "The operator interrupted the run."
+        failure_stage = stage
+        status, detail = m.PipelineStatus.FAILED, "The operator interrupted the run."
     else:
         blocks = blocking_failures(quality_results)
         if blocks:
-            run.status = m.PipelineStatus.FAILED
-            run.detail = f"Publication blocked by {blocks} data quality check(s)."
+            status = m.PipelineStatus.FAILED
+            detail = f"Publication blocked by {blocks} data quality check(s)."
         else:
-            run.status = m.PipelineStatus.SUCCEEDED
-            run.detail = "Curated snapshot created."
+            status, detail = m.PipelineStatus.SUCCEEDED, "Curated snapshot created."
 
-    if trace is not None and mapped is not None:
-        trace.mapped_content, trace.mapped_sha256 = mapped
+    lock_run(db, run_id)
+    finished_at = datetime.now(UTC)
+    stopped = False
+    if control is not None:
+        db.refresh(control)
+        if control.requested_at is not None:
+            candidate, quality_results = None, []
+            status = m.PipelineStatus.FAILED
+            if not cleanup_failed:
+                control.stopped_at = finished_at
+                status, detail, failure_stage = m.PipelineStatus.FAILED, STOPPED, None
+                stopped = True
+    if trace is not None:
+        trace.failed_stage = failure_stage
+        if mapped is not None:
+            trace.mapped_content, trace.mapped_sha256 = mapped
     if candidate is not None:
         run.output, fingerprint = candidate
         run.output_rows, run.output_sha256 = fingerprint.count, fingerprint.sha256
-    run.finished_at = datetime.now(UTC)
-    if interruption is not None:
-        db.commit()
-        raise interruption
-    if on_result is not None:
+    record_quality(db, run_id, quality_results)
+    run.status, run.detail, run.finished_at = status, detail, finished_at
+    if on_result is not None and (interruption is None or stopped):
         on_result(run)
     db.commit()
+    if interruption is not None:
+        raise interruption
     return run
 
 
-def record_quality(
-    db: Session, run_id: int, output: list[dict], manifest: ReleaseManifest
-) -> list[RuleResult]:
-    results = evaluate_quality(output, manifest.quality_policy)
+def record_quality(db: Session, run_id: int, results: list[RuleResult]) -> None:
     db.add_all(
         [
             m.QualityResult(
@@ -234,7 +299,6 @@ def record_quality(
             for result in results
         ]
     )
-    return results
 
 
 def run_batch(db: Session, release: m.Release, batch: m.RawBatch, git: GitSource) -> m.PipelineRun:
@@ -247,12 +311,18 @@ def run_batch(db: Session, release: m.Release, batch: m.RawBatch, git: GitSource
 
 
 def run_status(run: m.PipelineRun) -> str:
-    if (
-        run.status == m.PipelineStatus.RUNNING
-        and datetime.now(UTC) >= as_utc(run.started_at) + RUN_WINDOW
-    ):
-        return "interrupted"
+    if run.status == m.PipelineStatus.RUNNING:
+        if datetime.now(UTC) >= as_utc(run.started_at) + RUN_WINDOW:
+            return "interrupted"
+        if run.control is not None and run.control.requested_at is not None:
+            return "stopping"
+    if run.control is not None and run.control.stopped_at is not None:
+        return "stopped"
     return run.status.value
+
+
+def run_detail(run: m.PipelineRun, status: str) -> str:
+    return STOPPING if status == "stopping" else run.detail
 
 
 def main():
@@ -272,7 +342,7 @@ def main():
                 run = run_batch(db, release, batch, configured_git_source())
             except verify_release.VerificationError as exc:
                 parser.exit(2, f"{exc}\n")
-            print(f"Run {run.id} {run.status.value}: {run.detail}")
+            print(f"Run {run.id} {run_status(run)}: {run.detail}")
             return 0 if run.status == m.PipelineStatus.SUCCEEDED else 1
     finally:
         engine.dispose()

@@ -32,24 +32,43 @@ from etl_workbench.schemas import ManifestFile, ReleaseManifest
 
 MAX_LOG_BYTES = 4 * 1024 * 1024
 TIMEOUT_SECONDS = 120
+STOP_POLL_SECONDS = 0.5
 
 
 class VerificationError(RuntimeError):
     pass
 
 
-def capture_output(command: list[str]) -> bytes:
+class ContainerCleanupError(VerificationError):
+    pass
+
+
+def capture_output(command: list[str], check_stop: Callable[[], None] | None = None) -> bytes:
     deadline = time.monotonic() + TIMEOUT_SECONDS
+    next_check = time.monotonic()
     output = bytearray()
+
+    def wait_time() -> float:
+        nonlocal next_check
+        now = time.monotonic()
+        remaining = deadline - now
+        if remaining <= 0:
+            raise VerificationError("The execution container timed out.")
+        if check_stop is None:
+            return remaining
+        if now >= next_check:
+            check_stop()
+            next_check = now + STOP_POLL_SECONDS
+        return min(remaining, max(0, next_check - time.monotonic()))
+
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         assert process.stdout is not None
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
                 while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not selector.select(remaining):
-                        raise VerificationError("The execution container timed out.")
+                    if not selector.select(wait_time()):
+                        continue
                     chunk = os.read(process.stdout.fileno(), 64 * 1024)
                     if not chunk:
                         break
@@ -58,8 +77,15 @@ def capture_output(command: list[str]) -> bytes:
                         raise VerificationError(
                             "The execution container exceeded its output limit."
                         )
-            if code := process.wait(timeout=max(0.001, deadline - time.monotonic())):
-                raise VerificationError(f"The execution container exited with status {code}.")
+            while process.poll() is None:
+                try:
+                    process.wait(timeout=wait_time())
+                except subprocess.TimeoutExpired:
+                    continue
+            if process.returncode:
+                raise VerificationError(
+                    f"The execution container exited with status {process.returncode}."
+                )
         finally:
             if process.poll() is None:
                 process.kill()
@@ -83,12 +109,15 @@ SPARK_ARGS = [
 ]
 
 
-def run_container(directory: Path, image_id: str, entrypoint: str, args: list[str]) -> bytes:
+def run_container(
+    directory: Path,
+    image_id: str,
+    entrypoint: str,
+    args: list[str],
+    check_stop: Callable[[], None] | None = None,
+) -> bytes:
     name = f"etl-job-{uuid4().hex}"
-    command = [
-        "docker",
-        "run",
-        "--rm",
+    options = [
         "--pull=never",
         "--name",
         name,
@@ -112,25 +141,45 @@ def run_container(directory: Path, image_id: str, entrypoint: str, args: list[st
         image_id,
         *args,
     ]
+    created = False
     try:
-        return capture_output(command)
+        if check_stop is None:
+            return capture_output(["docker", "run", "--rm", *options])
+
+        # Create before attaching so cancellation always has a known container to remove.
+        check_stop()
+        result = subprocess.run(
+            ["docker", "create", *options], capture_output=True, timeout=10, check=False
+        )
+        if result.returncode:
+            raise VerificationError("Docker could not create the execution container.")
+        created = True
+        check_stop()
+        return capture_output(["docker", "start", "-a", name], check_stop)
     except OSError as exc:
         raise VerificationError("Docker is unavailable on the verifier host.") from exc
     except subprocess.TimeoutExpired as exc:
         raise VerificationError("The execution container timed out.") from exc
     finally:
-        # Also clean up a container if the client timed out or was interrupted.
+        removed = False
         with suppress(OSError, subprocess.TimeoutExpired):
-            subprocess.run(
+            result = subprocess.run(
                 ["docker", "rm", "-f", name],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=10,
                 check=False,
             )
+            removed = result.returncode == 0
+        if created and not removed:
+            raise ContainerCleanupError(
+                "Docker could not confirm removal of the execution container."
+            )
 
 
-def container_rows(directory: Path, image_id: str) -> list[dict]:
+def container_rows(
+    directory: Path, image_id: str, check_stop: Callable[[], None] | None = None
+) -> list[dict]:
     output = run_container(
         directory,
         image_id,
@@ -142,6 +191,7 @@ def container_rows(directory: Path, image_id: str) -> list[dict]:
             "/workbench/source.csv",
             str(MAX_ROWS),
         ],
+        check_stop,
     )
     results = [
         line.removeprefix(RESULT_PREFIX)
