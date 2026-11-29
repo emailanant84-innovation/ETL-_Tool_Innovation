@@ -12,6 +12,7 @@ from pydantic import (
 )
 
 from etl_workbench.git_source import COMMIT_PATTERN
+from etl_workbench.mapping_spec import MappingSnapshot
 from etl_workbench.models import (
     RunOutcome,
     SubtaskKind,
@@ -170,6 +171,7 @@ class CodeExcerpt(CodeLinkView):
 
 
 class ReleaseCreate(Input):
+    mapping_id: UUID | None = None
     version: ReleaseVersion
     commit_sha: GitCommit
     job_path: GitPath
@@ -195,6 +197,7 @@ class RequirementSnapshot(Input):
 
 
 class ReleaseManifest(Input):
+    mapping: MappingSnapshot | None = None
     feature_id: UUID
     version: ReleaseVersion
     commit_sha: GitCommit

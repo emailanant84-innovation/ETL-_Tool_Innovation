@@ -228,3 +228,14 @@ pre.code { overflow: auto; padding: 12px; color: #d6ebe7; background: #15292f; b
 .preview-table th { position: sticky; top: 0; background: #f3f6f8; }
 .preview-table th, .preview-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); white-space: pre; }
 @media (max-width: 900px) { .pipeline-data { grid-template-columns: minmax(0, 1fr); } }
+.mapping-form, .mapping-field { display: grid; gap: 12px; min-width: 0; }
+.mapping-form select, .mapping-field select { max-width: 100%; padding: 7px; }
+.mapping-form details { overflow-wrap: anywhere; }
+.mapping-field { border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+.mapping-field legend { padding: 0 4px; font-weight: 600; }
+.mapping-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 9px; }
+.mapping-actions [aria-pressed="true"] { background: var(--soft); border-color: var(--accent); }
+.lookup-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; gap: 10px; align-items: end; }
+.field-definition { display: contents; }
+.reference-entries { margin: 10px 0; }
+@media (max-width: 440px) { .field-definition { display: block; } }

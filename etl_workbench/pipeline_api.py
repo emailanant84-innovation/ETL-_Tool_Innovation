@@ -9,13 +9,8 @@ from sqlalchemy.orm import joinedload
 from etl_workbench import models as m
 from etl_workbench.database import Db, require
 from etl_workbench.git_source import sha256
-from etl_workbench.pipeline import (
-    MAX_CSV_BYTES,
-    land_batch,
-    parse_csv,
-    passing_verification,
-    run_status,
-)
+from etl_workbench.mapping_engine import MAX_CSV_BYTES, parse_csv
+from etl_workbench.pipeline import land_batch, passing_verification, run_status
 from etl_workbench.schemas import Record, Timestamp
 
 router = APIRouter(prefix="/api", tags=["Development pipeline"])
@@ -47,6 +42,7 @@ class RunView(BaseModel):
     detail: str
     output_rows: int | None
     output_sha256: str | None
+    mapping_version: str | None
 
 
 class EligibleRelease(Record):
@@ -98,6 +94,7 @@ def upload_batch(
 
 
 def run_view(run: m.PipelineRun) -> RunView:
+    mapping = run.release.manifest.get("mapping")
     return RunView(
         id=run.id,
         batch_id=run.batch_id,
@@ -114,6 +111,7 @@ def run_view(run: m.PipelineRun) -> RunView:
         detail=run.detail,
         output_rows=run.output_rows,
         output_sha256=run.output_sha256,
+        mapping_version=f"{mapping['name']} · {mapping['version']}" if mapping else None,
     )
 
 
@@ -155,7 +153,11 @@ def raw_preview(batch_id: UUID, db: Db):
     batch = require(db, m.RawBatch, batch_id)
     if sha256(batch.content) != batch.sha256:
         raise HTTPException(409, "The raw batch fingerprint has changed.")
-    columns, rows = parse_csv(batch.content)
+    return csv_preview(batch.content)
+
+
+def csv_preview(content: bytes) -> Preview:
+    columns, rows = parse_csv(content)
     return Preview(
         columns=columns[:PREVIEW_COLUMNS],
         rows=[row[:PREVIEW_COLUMNS] for row in rows[:PREVIEW_ROWS]],

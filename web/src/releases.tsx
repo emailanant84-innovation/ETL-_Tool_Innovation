@@ -18,6 +18,7 @@ type Release = {
   approved_at: string | null;
   checks: Check[];
   manifest: {
+    mapping?: { name: string; version: string } | null;
     commit_sha: string;
     image_id: string;
     job: FileRecord;
@@ -94,6 +95,9 @@ export function ReleasePanel({ featureId, revision, createRelease }: {
           </summary>
           <dl className="manifest-files">
             <dt>Git commit</dt><dd className="code">{release.manifest.commit_sha}</dd>
+            {release.manifest.mapping && (
+              <><dt>Mapping</dt><dd>{release.manifest.mapping.name} · {release.manifest.mapping.version}</dd></>
+            )}
             <dt>Job</dt><dd className="code">{release.manifest.job.path}</dd>
             <dt>Input</dt><dd className="code">{release.manifest.input_file.path}</dd>
             <dt>Expected output</dt>

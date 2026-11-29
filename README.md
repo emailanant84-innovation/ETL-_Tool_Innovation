@@ -1,6 +1,6 @@
 # ETL Tool Innovation
 
-A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, and a development batch pipeline.
+A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, a development batch pipeline, and no-code field mappings.
 
 ## Current workflow
 
@@ -57,6 +57,15 @@ The newest successful attempt in launch order is the current publication. A fail
 
 This development pipeline stores whole-batch snapshots in the application database and launches jobs from a trusted operator shell. CSV input is limited to 1 MiB, the isolated job is limited to 10,000 output rows, and the browser previews up to 100 rows and 50 columns. Use synthetic data for local development.
 
+## Design and preview field mappings
+
+1. Open **Mappings** in a feature. Optionally create a reference lookup with source and mapped values. Use **Create Lookup Version** to copy the entries into a new version.
+2. Create a mapping version with target fields in the order expected by the PySpark job. Each target can copy, trim, change case, or look up a source field. For a lookup, select a version and choose whether unmatched values fail, stay as supplied, or become blank.
+3. Select a landed CSV batch and click **Raw Input** or **Mapped Output** to inspect the corresponding node. The mapped node evaluates the complete batch and displays a bounded table preview.
+4. Choose the saved mapping in **New Release**. The manifest pins its field rules, exact lookup values, and evaluator fingerprint. The same mapping runs on the fixture before Spark verification and on each landed batch before Spark execution.
+
+Mapping and reference versions belong to a feature. Each mapping emits ordered CSV text fields for the job’s input schema. Refreshing a lookup requires a new mapping and release to apply it to runs. Selecting Raw CSV input sends the input directly to the job.
+
 ## Verify the application
 
 ```sh
@@ -73,4 +82,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone adds no-code field mappings and versioned reference lookups with previews on the development pipeline. Later milestones add orchestration and lakehouse integration.
+The next milestone adds scheduling and dependency-aware execution for development pipelines. Later milestones add lakehouse integration.
