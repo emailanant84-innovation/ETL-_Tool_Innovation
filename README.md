@@ -8,9 +8,9 @@ A self-hosted workbench for designing, validating, and operating ETL pipelines. 
 2. Add one or more User Stories. Each story can contain technical requirement, design, and other subtasks. Track each work item through statuses from To Do to Done.
 3. Record the plan status and brief completion notes in Script Plan.
 4. Add Python or PySpark test scripts in Script Execution. Each script must link to one or more technical requirements from the same feature. The requirement view shows its associated scripts.
-5. Record outcomes for scripts executed separately and review them in Run History. Create and track discrepancies under Script Findings.
+5. Run approved Git scripts from Script Execution or record outcomes for scripts executed separately. Review the evidence in Run History and track discrepancies under Script Findings.
 
-Operators record workflow updates and script execution evidence in the workbench. A dedicated worker runs queued verification and pipeline jobs from a trusted host using the same application database.
+Operators record workflow updates and script execution evidence in the workbench. A dedicated worker runs queued verification, validation, and pipeline jobs from a trusted host using the same application database.
 
 ## Run locally
 
@@ -38,9 +38,9 @@ All signed-in users can read the workspace. The server checks roles for changes.
 | --- | --- |
 | `viewer` | Read features, evidence, and pipeline data |
 | `author` | Edit delivery work, create drafts, code links, mappings, lookup versions, quality policies, and release candidates, and publish review branches |
-| `validator` | Manage validation and script evidence, triage quality findings, review held deliveries, and queue or cancel fixture checks |
+| `validator` | Manage validation and script evidence, triage quality findings, review held deliveries, and queue or cancel fixture checks and validation scripts |
 | `operator` | Configure ingestion, land batches, manage schedules, submit or cancel queued runs, and promote and activate reviewed releases |
-| `approver` | Approve release manifests submitted by a different account |
+| `approver` | Approve release manifests and committed validation scripts submitted by a different account |
 
 Repeat `--role` to assign multiple roles to one account. Use `python -m etl_workbench.operators rotate <username>` to issue a replacement token or `disable <username>` to revoke access. Both commands revoke browser sessions. Browser sessions last eight hours. Serve shared deployments over HTTPS so that browser session cookies are marked Secure.
 
@@ -74,7 +74,7 @@ docker image inspect --format '{{.Id}}' spark:4.3.0-python3
 uv run --locked python -m etl_workbench.worker
 ```
 
-The worker processes fixture checks, manual batches, and scheduled runs. Use `--once` to process at most one ready request. The queue keeps requester, timestamps, status, and the linked check or run. Identical outstanding manual requests reuse one queue entry. Use **Cancel Request** while a request is queued. An interrupted request can be submitted again after its execution window expires.
+The worker processes fixture checks, validation scripts, manual batches, and scheduled runs. Use `--once` to process at most one ready request. The queue keeps requester, timestamps, status, and the linked check or run. Identical outstanding manual requests reuse one queue entry. Use **Cancel Request** while a request is queued. An interrupted request can be submitted again after its execution window expires.
 
 A verification job defines `transform(spark, source_path)` and returns a Spark DataFrame. The verifier launches the approved single-file job with its CSV input, no network, read-only mounts, and bounded resources. It compares the returned JSON rows to the approved expected fixture, ignoring row order and retaining duplicate counts. Verification files are limited to 1 MiB each and fixture output to 10,000 rows. Use reviewed code and synthetic fixtures in this local workflow.
 
@@ -243,6 +243,33 @@ Select a check and a landed or successful curated snapshot, then choose **Run SQ
 
 A validator runs checks on demand. Script Plan continues to capture status and brief completion notes.
 
+## Run Python and PySpark validation scripts
+
+Use the local Spark image from the fixture verification setup. Set `ETL_VALIDATION_IMAGE_ID` to its full image ID in both the API and development worker environments. Both services need the committed files available in their configured Git repository.
+
+```sh
+export ETL_VALIDATION_IMAGE_ID="$(docker image inspect --format '{{.Id}}' spark:4.3.0-python3)"
+uv run --locked python -m etl_workbench.worker --profile development
+```
+
+1. Commit a UTF-8 Python file in Git or create and commit it in **Code**. Use **Add as Test Script** from the committed draft, or select **Committed Git file** in **Validation Epic → Script Execution → Add Test Script** and enter the commit SHA and file path. Select Python or PySpark and link the script to technical requirements.
+2. An independent approver opens that script, reviews its source and execution manifest, and selects **Approve Script**. The script pins the source digest, harness, and runtime image. Submit a new script entry to review another revision or use a changed runtime image or harness.
+3. A validator opens the approved script, chooses a landed batch or successful curated snapshot, and selects **Queue Script Run**. The development worker verifies the source and input fingerprints and runs the script in an isolated Docker container. The input is the original CSV for a landed batch or canonical JSON Lines for curated output. Detect the file format from the path if a script supports both.
+4. **Run History** shows status and evidence, including the snapshot fingerprint, commit, requester, and timestamps. Cancel a request while it is queued. A true return passes, a false return records a failed validation, and execution or integrity errors record a blocked outcome. The worker retains the outcome and metadata from the script without collecting its logs as application evidence.
+
+A Python script defines `validate(source_path)`. For example, this script checks a landed CSV for blank country values.
+
+```python
+import csv
+
+
+def validate(source_path):
+    with open(source_path, newline="", encoding="utf-8-sig") as source:
+        return all(row["country"].strip() for row in csv.DictReader(source))
+```
+
+A PySpark script defines `validate(spark, source_path)`. For a curated output, read the source with `spark.read.json(source_path)` and return a boolean result. Each script runs as one file with imports available in the pinned image.
+
 ## Verify the application
 
 ```sh
@@ -259,4 +286,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone runs requirement-linked Python and PySpark validation scripts in the workbench.
+The next milestone connects recorded validation evidence and findings to Final Review.

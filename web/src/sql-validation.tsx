@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, outcomes, type Requirement } from "./model";
-import { snapshotLabel, type Kind, type SnapshotPage, type SnapshotRef, type Workspace } from "./snapshot-queries";
+import { SnapshotPicker } from "./snapshot-picker";
+import { snapshotLabel, type SnapshotRef, type Workspace } from "./snapshot-queries";
 
 type Check = {
   id: string;
@@ -23,7 +24,6 @@ type Evidence = {
 };
 
 const outcomeClass = { passed: "complete", failed: "failed", blocked: "blocked" };
-const emptyCatalog: SnapshotPage = { items: [], next_offset: null };
 
 export function SqlValidation({ featureId, requirements, validator, openRequirement }: {
   featureId: string;
@@ -35,20 +35,15 @@ export function SqlValidation({ featureId, requirements, validator, openRequirem
   const [evidence, setEvidence] = useState<Evidence[]>([]);
   const [queries, setQueries] = useState<Workspace["saved"]>([]);
   const [selectedId, setSelectedId] = useState("");
-  const [kind, setKind] = useState<Kind>("landed");
-  const [catalog, setCatalog] = useState<SnapshotPage>(emptyCatalog);
-  const [snapshotId, setSnapshotId] = useState("");
+  const [snapshot, setSnapshot] = useState<SnapshotRef | null>(null);
   const [loading, setLoading] = useState(true);
-  const [paging, setPaging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
-  const [snapshotError, setSnapshotError] = useState("");
   const [revision, setRevision] = useState(0);
   const feature = "/features/" + featureId;
   const endpoint = feature + "/sql-checks";
   const active = checks.find((check) => check.id === selectedId);
-  const source = catalog.items.find((item) => String(item.snapshot.id) === snapshotId);
 
   useEffect(() => {
     let live = true;
@@ -65,35 +60,6 @@ export function SqlValidation({ featureId, requirements, validator, openRequirem
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [endpoint, feature, revision, validator]);
-
-  useEffect(() => {
-    if (!validator || !selectedId) return;
-    let live = true;
-    setPaging(true);
-    setCatalog(emptyCatalog);
-    setSnapshotId("");
-    setSnapshotError("");
-    api<SnapshotPage>(feature + "/query-snapshots?kind=" + kind)
-      .then((page) => { if (live) setCatalog(page); })
-      .catch((failure: Error) => { if (live) setSnapshotError(failure.message); })
-      .finally(() => { if (live) setPaging(false); });
-    return () => { live = false; };
-  }, [feature, kind, revision, selectedId, validator]);
-
-  async function loadOlder() {
-    setPaging(true);
-    setSnapshotError("");
-    try {
-      const page = await api<SnapshotPage>(feature + "/query-snapshots?kind=" + kind + "&offset=" + catalog.next_offset);
-      const items = new Map(catalog.items.map((item) => [item.snapshot.id, item]));
-      page.items.forEach((item) => items.set(item.snapshot.id, item));
-      setCatalog({ items: [...items.values()], next_offset: page.next_offset });
-    } catch (failure) {
-      setSnapshotError((failure as Error).message);
-    } finally {
-      setPaging(false);
-    }
-  }
 
   async function addCheck(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -112,6 +78,7 @@ export function SqlValidation({ featureId, requirements, validator, openRequirem
       });
       setChecks((previous) => [check, ...previous]);
       setSelectedId(check.id);
+      setSnapshot(null);
       setAdding(false);
     } catch (failure) {
       setError((failure as Error).message);
@@ -121,11 +88,11 @@ export function SqlValidation({ featureId, requirements, validator, openRequirem
   }
 
   async function runCheck() {
-    if (!active || !source) return;
+    if (!active || !snapshot) return;
     setError("");
     setBusy(true);
     try {
-      const result = await api<Evidence>(endpoint + "/" + active.id + "/runs", "POST", { snapshot: source.snapshot });
+      const result = await api<Evidence>(endpoint + "/" + active.id + "/runs", "POST", { snapshot });
       setEvidence((previous) => [result, ...previous].slice(0, 50));
     } catch (failure) {
       setError((failure as Error).message);
@@ -139,7 +106,10 @@ export function SqlValidation({ featureId, requirements, validator, openRequirem
       <div className="section-heading">
         <h4 id="sql-validation-heading">SQL validation</h4>
         {validator && <div className="mapping-actions">
-          <button className="button secondary" disabled={busy || paging || loading} onClick={() => setRevision((value) => value + 1)}>
+          <button className="button secondary" disabled={busy || loading} onClick={() => {
+            setSnapshot(null);
+            setRevision((value) => value + 1);
+          }}>
             Refresh SQL Checks
           </button>
           <button className="button secondary" disabled={busy || loading || !queries.length || !requirements.length}
@@ -178,7 +148,10 @@ export function SqlValidation({ featureId, requirements, validator, openRequirem
       {!loading && !checks.length && <p className="muted">No SQL checks yet.</p>}
       {checks.length > 0 && (
         <label>SQL check
-          <select value={selectedId} disabled={busy || paging} onChange={(event) => setSelectedId(event.target.value)}>
+          <select value={selectedId} disabled={busy} onChange={(event) => {
+            setSelectedId(event.target.value);
+            setSnapshot(null);
+          }}>
             <option value="">Select a check</option>
             {checks.map((check) => <option key={check.id} value={check.id}>{check.name} · revision {check.query_revision}</option>)}
           </select>
@@ -197,33 +170,9 @@ export function SqlValidation({ featureId, requirements, validator, openRequirem
           </details>
           {validator && (
             <>
-              <div className="form-grid">
-                <label>Validation dataset type
-                  <select value={kind} disabled={busy || paging} onChange={(event) => {
-                    setSnapshotId("");
-                    setKind(event.target.value as Kind);
-                  }}>
-                    <option value="landed">Landed batch</option>
-                    <option value="curated">Curated output</option>
-                  </select>
-                </label>
-                <label>Validation snapshot
-                  <select value={snapshotId} disabled={busy || paging} onChange={(event) => setSnapshotId(event.target.value)}>
-                    <option value="">Select a snapshot</option>
-                    {catalog.items.map((item) => (
-                      <option key={item.snapshot.id} value={item.snapshot.id}>
-                        {item.title} · {item.sha256.slice(0, 8)}{item.deployment_id && " · Production #" + item.deployment_id}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              {snapshotError && <p className="error" role="alert">{snapshotError}</p>}
-              {paging && <p className="muted" role="status">Loading validation snapshots…</p>}
-              <div className="mapping-actions">
-                {catalog.next_offset !== null && <button className="button secondary" disabled={paging || busy}
-                  onClick={() => void loadOlder()}>Load Older Snapshots</button>}
-                <button className="button primary" disabled={!source || busy || paging}
+              <SnapshotPicker key={revision} featureId={featureId} value={snapshot} onChange={setSnapshot} disabled={busy} />
+              <div>
+                <button className="button primary" disabled={!snapshot || busy}
                   onClick={() => void runCheck()}>Run SQL Check</button>
               </div>
             </>

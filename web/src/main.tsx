@@ -30,6 +30,7 @@ import { QualityWorkbench } from "./quality";
 import { DevelopmentPipeline } from "./pipeline";
 import { ProductionPipeline } from "./production";
 import { ScheduleWorkbench } from "./schedule";
+import { ScriptExecutionHistory, ScriptProgramControls } from "./script-execution";
 import { SnapshotQueries } from "./snapshot-queries";
 import { SqlValidation } from "./sql-validation";
 import { ReleasePanel } from "./releases";
@@ -282,7 +283,13 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
         update("/stories/" + form.storyId + "/subtasks", payload, "POST");
         break;
       case "script":
-        update(path + "/scripts", { ...payload, requirement_ids: data.getAll("requirement_ids") }, "POST");
+        update(path + "/scripts", {
+          title: payload.title,
+          requirement_ids: data.getAll("requirement_ids"),
+          ...(payload.runtime
+            ? { program: { runtime: payload.runtime, commit_sha: payload.commit_sha, path: payload.path } }
+            : { source: payload.source }),
+        }, "POST");
         break;
       case "finding":
         update(path + "/findings", payload, "POST");
@@ -481,7 +488,9 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
                                   ))}
                                 </div>
                                 <pre className="code">{script.source}</pre>
-                                {validator && <button className="button secondary" onClick={() => openForm({
+                                {script.program ? <ScriptProgramControls featureId={shown.id} scriptId={script.id}
+                                  program={script.program} session={session} onApproved={() => refresh(shown.id)}
+                                  onQueued={() => setTab("runs")} /> : validator && <button className="button secondary" onClick={() => openForm({
                                   type: "run", scriptId: script.id, scriptTitle: script.title,
                                 })}>Record Run</button>}
                               </div>
@@ -521,6 +530,10 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
                 <Suspense fallback={<p role="status" className="muted">Loading Python editor…</p>}>
                   <CodeDrafts key={shown.id} featureId={shown.id} author={author} requirements={requirements}
                     dirty={draftDirty} onDirty={setDraftDirty} onLink={() => refresh(shown.id)}
+                    startScript={validator && requirements.length ? (commitSha, jobPath) => {
+                      setTab("validation");
+                      openForm({ type: "script", commitSha, jobPath });
+                    } : undefined}
                     startRelease={(commitSha, jobPath) => {
                       setTab("releases");
                       openForm({ type: "release", commitSha, jobPath });
@@ -554,7 +567,10 @@ function App({ session, signOut }: { session: OperatorSession; signOut: () => Pr
               {tab === "runs" && (
                 <section aria-labelledby="runs-title">
                   <div className="section-heading"><h2 id="runs-title">Script runs</h2></div>
-                  {runs.length === 0 && <p className="empty-panel">Recorded test results will appear here.</p>}
+                  <ScriptExecutionHistory key={shown.id} featureId={shown.id} validator={validator}
+                    openScript={(id) => { setHighlight(id); setTab("validation"); }} />
+                  <h3>Manually recorded runs</h3>
+                  {runs.length === 0 && <p className="muted">No manually recorded runs yet.</p>}
                   {runs.map((run) => (
                     <article className="panel item-heading" key={run.id}>
                       <div>

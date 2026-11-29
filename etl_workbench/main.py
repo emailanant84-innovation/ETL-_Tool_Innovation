@@ -11,12 +11,14 @@ from sqlalchemy.orm import selectinload
 
 from etl_workbench import models as m
 from etl_workbench import schemas as s
-from etl_workbench.auth import AUTHENTICATED, AUTHOR, VALIDATOR
+from etl_workbench import script_execution
+from etl_workbench.auth import AUTHENTICATED, AUTHOR, VALIDATOR, Actor
 from etl_workbench.auth import router as auth_router
 from etl_workbench.database import Db, build_engine, database_url, require
 from etl_workbench.delivery_api import router as delivery_router
 from etl_workbench.drafts_api import router as drafts_router
 from etl_workbench.execution_api import router as execution_router
+from etl_workbench.git_source import GitUnavailable, configured_git_source
 from etl_workbench.ingestion_api import router as ingestion_router
 from etl_workbench.lakehouse_api import router as lakehouse_router
 from etl_workbench.mappings import router as mappings_router
@@ -26,19 +28,35 @@ from etl_workbench.quality_api import router as quality_router
 from etl_workbench.query_api import router as query_router
 from etl_workbench.releases import router as releases_router
 from etl_workbench.schedule_api import router as schedule_router
+from etl_workbench.script_execution_api import router as script_execution_router
 from etl_workbench.sql_validation_api import router as sql_validation_router
 from etl_workbench.validation import stage_task, technical_requirements
+from etl_workbench.verify_release import VerificationError
 
 public_router = APIRouter(prefix="/api")
 router = APIRouter(prefix="/api")
 
 
 def script_view(script: m.TestScript) -> s.ScriptView:
+    program = script.program
     return s.ScriptView(
         id=script.id,
         title=script.title,
         source=script.source,
         requirement_ids=[link.requirement_id for link in script.links],
+        program=s.ScriptProgramView(
+            runtime=program.runtime,
+            commit_sha=program.commit_sha,
+            path=program.path,
+            source_sha256=program.source_sha256,
+            harness_sha256=program.harness_sha256,
+            image_id=program.image_id,
+            submitted_by=program.submitter.username,
+            approved_by=program.approver.username if program.approver else None,
+            approved_at=s.as_utc(program.approved_at) if program.approved_at else None,
+        )
+        if program
+        else None,
     )
 
 
@@ -92,6 +110,7 @@ def get_feature(feature_id: UUID, db: Db):
             .selectinload(m.Story.subtasks)
             .selectinload(m.StorySubtask.code_links),
             epic.selectinload(m.ValidationTask.scripts).selectinload(m.TestScript.links),
+            epic.selectinload(m.ValidationTask.scripts).selectinload(m.TestScript.program),
             epic.selectinload(m.ValidationTask.findings),
         )
     )
@@ -183,13 +202,24 @@ def update_validation_task(task_id: UUID, payload: s.TaskUpdate, db: Db):
     response_model=s.ScriptView,
     dependencies=[VALIDATOR],
 )
-def create_script(feature_id: UUID, payload: s.ScriptCreate, db: Db):
+def create_script(feature_id: UUID, payload: s.ScriptCreate, db: Db, actor: Actor):
     task = stage_task(db, feature_id, m.ValidationStage.SCRIPT_EXECUTION)
     requirements = technical_requirements(db, feature_id, payload.requirement_ids)
+    source, program = payload.source, None
+    if payload.program is not None:
+        try:
+            source, program = script_execution.pin_program(
+                configured_git_source(), payload.program, actor.id
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except (GitUnavailable, VerificationError) as exc:
+            raise HTTPException(503, str(exc)) from exc
     script = m.TestScript(
         task_id=task.id,
         title=payload.title,
-        source=payload.source,
+        source=source,
+        program=program,
         links=[m.ScriptRequirementLink(requirement_id=item_id) for item_id in requirements],
     )
     db.add(script)
@@ -278,6 +308,7 @@ def create_app(url: str | None = None, *, serve_web: bool = False) -> FastAPI:
         quality_router,
         query_router,
         sql_validation_router,
+        script_execution_router,
         ingestion_router,
         schedule_router,
         execution_router,

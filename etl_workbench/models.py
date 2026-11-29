@@ -56,6 +56,11 @@ class RunOutcome(StrEnum):
     BLOCKED = "blocked"
 
 
+class ScriptRuntime(StrEnum):
+    PYTHON = "python"
+    PYSPARK = "pyspark"
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -147,6 +152,7 @@ class TestScript(Item, Base):
     task_id: Mapped[UUID] = mapped_column(ForeignKey("validation_tasks.id"), index=True)
     title: Mapped[str] = mapped_column(String(160))
     source: Mapped[str] = mapped_column(Text)
+    program: Mapped["ScriptProgram | None"] = relationship(back_populates="script")
     links: Mapped[list["ScriptRequirementLink"]] = relationship(
         cascade="all, delete-orphan",
         order_by="ScriptRequirementLink.requirement_id",
@@ -184,6 +190,32 @@ class ScriptRun(Item, Base):
         DatabaseEnum(RunOutcome, native_enum=False, create_constraint=True),
     )
     notes: Mapped[str] = mapped_column(Text, default="")
+
+
+class ScriptProgram(Base):
+    __tablename__ = "script_programs"
+    __table_args__ = (
+        CheckConstraint(
+            "(approved_by IS NULL) = (approved_at IS NULL)", name="ck_script_approval_completion"
+        ),
+        CheckConstraint("approved_by <> submitted_by", name="ck_script_independent_approval"),
+    )
+
+    script_id: Mapped[UUID] = mapped_column(ForeignKey("test_scripts.id"), primary_key=True)
+    runtime: Mapped[ScriptRuntime] = mapped_column(
+        DatabaseEnum(ScriptRuntime, native_enum=False, create_constraint=True),
+    )
+    commit_sha: Mapped[str] = mapped_column(String(64))
+    path: Mapped[str] = mapped_column(String(512))
+    source_sha256: Mapped[str] = mapped_column(String(64))
+    harness_sha256: Mapped[str] = mapped_column(String(64))
+    image_id: Mapped[str] = mapped_column(String(71))
+    submitted_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    approved_by: Mapped[UUID | None] = mapped_column(ForeignKey("operator_accounts.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    script: Mapped["TestScript"] = relationship(back_populates="program")
+    submitter: Mapped["OperatorAccount"] = relationship(foreign_keys=[submitted_by])
+    approver: Mapped["OperatorAccount | None"] = relationship(foreign_keys=[approved_by])
 
 
 class CodeLink(Item, Base):
@@ -593,6 +625,33 @@ class ExecutionRequest(Item, Base):
     batch: Mapped["RawBatch | None"] = relationship()
     requester: Mapped["OperatorAccount"] = relationship()
     deployment: Mapped["ProductionDeployment | None"] = relationship()
+
+
+class ScriptExecution(Item, Base):
+    __tablename__ = "script_executions"
+    __table_args__ = (
+        CheckConstraint(
+            "(batch_id IS NULL) <> (pipeline_run_id IS NULL)", name="ck_script_execution_snapshot"
+        ),
+        Index("ix_script_executions_queue", "state", "created_at", "id"),
+    )
+
+    script_id: Mapped[UUID] = mapped_column(ForeignKey("script_programs.script_id"), index=True)
+    batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("raw_batches.id"))
+    pipeline_run_id: Mapped[int | None] = mapped_column(ForeignKey("pipeline_runs.id"))
+    snapshot_sha256: Mapped[str] = mapped_column(String(64))
+    requested_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    state: Mapped[ExecutionState] = mapped_column(
+        DatabaseEnum(ExecutionState, native_enum=False, create_constraint=True),
+    )
+    outcome: Mapped[RunOutcome | None] = mapped_column(
+        DatabaseEnum(RunOutcome, native_enum=False, create_constraint=True),
+    )
+    detail: Mapped[str] = mapped_column(String(240))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    program: Mapped["ScriptProgram"] = relationship()
+    requester: Mapped["OperatorAccount"] = relationship()
 
 
 class CodeDraft(Item, Base):

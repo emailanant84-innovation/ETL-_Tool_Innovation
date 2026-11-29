@@ -56,7 +56,25 @@ export type ValidationTask = {
   status: TaskState;
   completion_note: string;
 };
-export type Script = { id: string; title: string; source: string; requirement_ids: string[] };
+export type ScriptRuntime = "python" | "pyspark";
+export type ScriptProgram = {
+  runtime: ScriptRuntime;
+  commit_sha: string;
+  path: string;
+  source_sha256: string;
+  harness_sha256: string;
+  image_id: string;
+  submitted_by: string;
+  approved_by: string | null;
+  approved_at: string | null;
+};
+export type Script = {
+  id: string;
+  title: string;
+  source: string;
+  requirement_ids: string[];
+  program: ScriptProgram | null;
+};
 export type Finding = Item & { status: TaskState };
 export type Feature = WorkItem & {
   stories: Story[];

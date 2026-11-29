@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./model";
 
-type RequestState = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted";
+export type RequestState = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted";
 type ExecutionRequest = {
   id: string;
   release_id: string;
@@ -19,7 +19,7 @@ type ExecutionRequest = {
   pipeline_run_id: number | null;
 };
 
-const statuses = {
+export const executionStatuses = {
   queued: ["Queued", "todo"],
   running: ["Running", "in_progress"],
   succeeded: ["Succeeded", "complete"],
@@ -91,7 +91,7 @@ export function ExecutionRequestList({ items, busy, cancel }: {
   return (
     <div className="execution-requests">
       {items.map((item) => {
-        const [label, style] = statuses[item.state];
+        const [label, style] = executionStatuses[item.state];
         return (
           <article key={item.id} className="subtask execution-request">
             <div className="item-heading">
