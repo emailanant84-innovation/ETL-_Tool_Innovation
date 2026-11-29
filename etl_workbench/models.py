@@ -654,3 +654,37 @@ class ProductionDeployment(Base):
         primaryjoin="foreign(ProductionDeployment.release_id) == Release.id", viewonly=True
     )
     deployer: Mapped["OperatorAccount"] = relationship()
+
+
+class SavedSnapshotQuery(Item, Base):
+    __tablename__ = "saved_snapshot_queries"
+    __table_args__ = (
+        UniqueConstraint("feature_id", "name", name="uq_snapshot_query_feature_name"),
+    )
+
+    feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    sql: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(default=1)
+    updated_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    editor: Mapped["OperatorAccount"] = relationship()
+
+
+class SnapshotQueryRun(Item, Base):
+    __tablename__ = "snapshot_query_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "(batch_id IS NULL) <> (pipeline_run_id IS NULL)", name="ck_query_snapshot"
+        ),
+    )
+
+    feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), index=True)
+    batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("raw_batches.id"))
+    pipeline_run_id: Mapped[int | None] = mapped_column(ForeignKey("pipeline_runs.id"))
+    snapshot_sha256: Mapped[str] = mapped_column(String(64))
+    sql: Mapped[str] = mapped_column(Text)
+    executed_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    returned_rows: Mapped[int]
+    truncated: Mapped[bool]
+    executor: Mapped["OperatorAccount"] = relationship()
