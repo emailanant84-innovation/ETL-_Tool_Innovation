@@ -230,7 +230,19 @@ def test_approved_pyspark_release_matches_csv_fixture(
 
         check_id = str(check.id)
 
-    batch = upload_csv(client, feature_id, "customer_id,country\n C-007 ,ca\n,us\n")
+    source = create(
+        client, f"/features/{feature_id}/ingestion/sources", {"name": "Customer source"}
+    )
+    landed = client.post(
+        f"/api/ingestion/sources/{source['id']}/batches",
+        params={"sequence": 1, "filename": "source.csv"},
+        headers={"Content-Type": "text/csv"},
+        content=b"customer_id,country\n C-007 ,ca\n,us\n",
+    )
+    assert landed.status_code == 201, landed.text
+    batch = {"id": landed.json()["raw_batch_id"]}
+    intake = client.get(f"/api/ingestion/sources/{source['id']}").json()
+    assert intake["source"]["checkpoint"] == 1
     plan = save_schedule(
         client, feature_id, approval["id"], source_batch_id=batch["id"], enabled=False
     )

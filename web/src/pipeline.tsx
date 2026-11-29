@@ -36,9 +36,11 @@ const statusLabels = {
 };
 const statusClasses = { running: "in_progress", succeeded: "complete", failed: "failed", interrupted: "blocked" };
 
-export function DevelopmentPipeline({ featureId }: { featureId: string }) {
+export function DevelopmentPipeline({ featureId, initialBatchId = "" }: {
+  featureId: string; initialBatchId?: string;
+}) {
   const [pipeline, setPipeline] = useState<Pipeline | null>(null);
-  const [batchId, setBatchId] = useState("");
+  const [batchId, setBatchId] = useState(initialBatchId);
   const [releaseId, setReleaseId] = useState("");
   const [historicalRun, setHistoricalRun] = useState<number | null>(null);
   const [refresh, setRefresh] = useState(0);
