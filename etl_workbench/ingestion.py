@@ -73,7 +73,7 @@ def accept(
     source.checkpoint = receipt.sequence
 
 
-def submit(
+def stage_submission(
     db: Session,
     source: m.IngestionSource,
     sequence: int,
@@ -102,6 +102,7 @@ def submit(
         columns=batch.columns,
         row_count=batch.row_count,
         state=m.IngestionState.HELD,
+        created_at=datetime.now(UTC),
     )
     db.add(receipt)
     if schema is not None and schema.columns != batch.columns:
@@ -109,8 +110,19 @@ def submit(
         receipt.staged_csv = content
     else:
         accept(db, source, receipt, batch, schema)
-    db.commit()
     return receipt, True
+
+
+def submit(
+    db: Session,
+    source: m.IngestionSource,
+    sequence: int,
+    filename: str,
+    content: bytes,
+) -> tuple[m.IngestionReceipt, bool]:
+    result = stage_submission(db, source, sequence, filename, content)
+    db.commit()
+    return result
 
 
 def review(

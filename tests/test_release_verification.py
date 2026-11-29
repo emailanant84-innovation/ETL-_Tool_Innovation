@@ -189,12 +189,14 @@ def test_approval_freezes_manifest_and_verification_records_outcomes(
 
 
 @pytest.mark.skipif(
-    not IMAGE_ID, reason="Set ETL_TEST_SPARK_IMAGE_ID to run the Docker integration."
+    not IMAGE_ID,
+    reason="Configure the Spark image and PostgreSQL test source to run the integration.",
 )
 def test_approved_pyspark_release_matches_csv_fixture(
     client: TestClient,
     repository: tuple[Path, str],
     requirement: tuple[str, str, str],
+    postgres_feed,
 ):
     feature_id, _, _ = requirement
     repo, sha = repository
@@ -230,19 +232,43 @@ def test_approved_pyspark_release_matches_csv_fixture(
 
         check_id = str(check.id)
 
+    schema, send = postgres_feed
     source = create(
-        client, f"/features/{feature_id}/ingestion/sources", {"name": "Customer source"}
+        client,
+        f"/features/{feature_id}/ingestion/sources",
+        {
+            "name": "Customer source",
+            "managed": {
+                "connection_key": "CUSTOMERS",
+                "schema_name": schema,
+                "table_name": "customer_changes",
+                "key_column": "customer_id",
+            },
+        },
     )
-    landed = client.post(
-        f"/api/ingestion/sources/{source['id']}/batches",
-        params={"sequence": 1, "filename": "source.csv"},
-        headers={"Content-Type": "text/csv"},
-        content=b"customer_id,country\n C-007 ,ca\n,us\n",
+    send(
+        1,
+        {
+            "columns": ["customer_id", "country"],
+            "changes": [
+                {
+                    "op": "upsert",
+                    "key": "C-007",
+                    "values": {"customer_id": "C-007", "country": "ca"},
+                }
+            ],
+        },
     )
-    assert landed.status_code == 201, landed.text
-    batch = {"id": landed.json()["raw_batch_id"]}
+    extracted = subprocess.run(
+        [sys.executable, "-m", "etl_workbench.extract_source", source["id"]],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert extracted.returncode == 0, extracted.stderr
     intake = client.get(f"/api/ingestion/sources/{source['id']}").json()
     assert intake["source"]["checkpoint"] == 1
+    batch = {"id": intake["receipts"][0]["raw_batch_id"]}
     plan = save_schedule(
         client, feature_id, approval["id"], source_batch_id=batch["id"], enabled=False
     )

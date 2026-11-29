@@ -2,16 +2,19 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 
 from etl_workbench import ingestion
 from etl_workbench import models as m
 from etl_workbench.database import Db, require
 from etl_workbench.git_source import sha256
+from etl_workbench.managed_spec import ChangeDelivery, ManagedFeedSettings
 from etl_workbench.mapping_spec import Name
 from etl_workbench.pipeline_api import Preview, csv_preview, read_csv
+from etl_workbench.release_contract import canonical_json
 from etl_workbench.schemas import Input, Record, Timestamp
 
 router = APIRouter(prefix="/api", tags=["Incremental CSV ingestion"])
@@ -20,9 +23,11 @@ router = APIRouter(prefix="/api", tags=["Incremental CSV ingestion"])
 class SourceCreate(Input):
     name: Name
     initial_checkpoint: int = Field(default=0, ge=0, lt=ingestion.MAX_SEQUENCE)
+    managed: ManagedFeedSettings | None = None
 
 
 class SourceView(Record):
+    managed: ManagedFeedSettings | None
     name: str
     checkpoint: int
     created_at: Timestamp
@@ -41,7 +46,16 @@ class HeaderDrift(BaseModel):
     reordered: bool
 
 
+class ManagedDeliveryView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    payload_sha256: str
+    upsert_count: int
+    delete_count: int
+
+
 class ReceiptView(Record):
+    managed_delivery: ManagedDeliveryView | None
     sequence: int
     filename: str
     sha256: str
@@ -73,6 +87,7 @@ def list_sources(feature_id: UUID, db: Db):
     return db.scalars(
         select(m.IngestionSource)
         .where(m.IngestionSource.feature_id == feature_id)
+        .options(selectinload(m.IngestionSource.managed))
         .order_by(m.IngestionSource.name, m.IngestionSource.id)
     ).all()
 
@@ -84,10 +99,15 @@ def list_sources(feature_id: UUID, db: Db):
 )
 def create_source(feature_id: UUID, payload: SourceCreate, db: Db):
     require(db, m.Feature, feature_id)
+    if payload.managed and payload.initial_checkpoint != 0:
+        raise HTTPException(
+            422, "Managed extraction starts at zero to build its first keyed snapshot."
+        )
     source = m.IngestionSource(
         feature_id=feature_id,
         name=payload.name,
         checkpoint=payload.initial_checkpoint,
+        managed=m.ManagedFeed(**payload.managed.model_dump()) if payload.managed else None,
     )
     db.add(source)
     try:
@@ -109,7 +129,12 @@ def source_details(source_id: UUID, db: Db):
     receipts = db.scalars(
         select(m.IngestionReceipt)
         .where(m.IngestionReceipt.source_id == source_id)
-        .order_by(m.IngestionReceipt.sequence.desc(), m.IngestionReceipt.created_at.desc())
+        .options(selectinload(m.IngestionReceipt.managed_delivery))
+        .order_by(
+            m.IngestionReceipt.sequence.desc(),
+            m.IngestionReceipt.created_at.desc(),
+            m.IngestionReceipt.id.desc(),
+        )
     ).all()
     return SourceDetail(
         source=SourceView.model_validate(source),
@@ -138,6 +163,8 @@ def submit_batch(
     source = ingestion.lock_source(db, source_id)
     if source is None:
         raise HTTPException(404, "Ingestion source not found.")
+    if source.managed is not None:
+        raise HTTPException(409, "Use the extraction worker for a managed PostgreSQL source.")
     try:
         receipt, created = ingestion.submit(db, source, sequence, filename, content)
     except ingestion.IngestionConflict as exc:
@@ -175,3 +202,14 @@ def preview_receipt(receipt_id: UUID, db: Db):
     if content is None or receipt.sha256 != sha256(content):
         raise HTTPException(409, "The CSV does not match its recorded fingerprint.")
     return csv_preview(content)
+
+
+@router.get("/ingestion/receipts/{receipt_id}/changes", response_model=ChangeDelivery)
+def source_changes(receipt_id: UUID, db: Db):
+    receipt = require(db, m.IngestionReceipt, receipt_id)
+    delivery = receipt.managed_delivery
+    if delivery is None:
+        raise HTTPException(404, "This receipt has no managed source changes.")
+    if sha256(canonical_json(delivery.payload)) != delivery.payload_sha256:
+        raise HTTPException(409, "The source changes do not match their recorded fingerprint.")
+    return delivery.payload
