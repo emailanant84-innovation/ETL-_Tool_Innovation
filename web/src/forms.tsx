@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { useEffect, useRef, type FormEvent } from "react";
+import { ReleaseMappingSelect } from "./mapping-select";
 import { outcomes, subtaskKinds, type Requirement } from "./model";
 
 export type FormSpec =
@@ -21,6 +22,7 @@ const titles = {
 
 export function WorkForm({
   spec,
+  featureId,
   requirements,
   saving,
   error,
@@ -28,6 +30,7 @@ export function WorkForm({
   submit,
 }: {
   spec: FormSpec;
+  featureId?: string;
   requirements: Requirement[];
   saving: boolean;
   error: string;
@@ -79,6 +82,7 @@ export function WorkForm({
               <input name="version" required maxLength={48} placeholder="0.2.0" autoFocus />
             </label>
             <GitCommitInput />
+            {featureId && <ReleaseMappingSelect featureId={featureId} />}
             <label>
               PySpark job path
               <input name="job_path" required maxLength={512} placeholder="examples/normalize_customers.py" />

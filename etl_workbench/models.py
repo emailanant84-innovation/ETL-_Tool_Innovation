@@ -264,3 +264,27 @@ class PipelineRun(Base):
     output_sha256: Mapped[str | None] = mapped_column(String(64))
     batch: Mapped["RawBatch"] = relationship()
     release: Mapped["Release"] = relationship()
+
+
+class ReferenceVersion(Item, Base):
+    __tablename__ = "reference_versions"
+    __table_args__ = (
+        UniqueConstraint("feature_id", "name", "version", name="uq_feature_reference_version"),
+    )
+
+    feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    version: Mapped[str] = mapped_column(String(48))
+    entries: Mapped[list[dict]] = mapped_column(JSON)
+
+
+class MappingVersion(Item, Base):
+    __tablename__ = "mapping_versions"
+    __table_args__ = (
+        UniqueConstraint("feature_id", "name", "version", name="uq_feature_mapping_version"),
+    )
+
+    feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    version: Mapped[str] = mapped_column(String(48))
+    definition: Mapped[dict] = mapped_column(JSON)

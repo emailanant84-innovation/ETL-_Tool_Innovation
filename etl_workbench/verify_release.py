@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from etl_workbench import models as m
 from etl_workbench.database import build_engine, database_url
 from etl_workbench.git_source import GitSource, GitUnavailable, configured_git_source, sha256
+from etl_workbench.mapping_engine import prepare_input
 from etl_workbench.release_contract import (
     HARNESS,
     MAX_ROWS,
@@ -193,6 +194,7 @@ def verify(db: Session, release: m.Release, git: GitSource) -> m.ReleaseCheck:
         expected = fingerprint_fixture(expected_file)
         if expected != RowFingerprint(manifest.expected_rows, manifest.expected_rows_sha256):
             raise VerificationError("The expected fixture does not match its recorded output.")
+        source = prepare_input(source, manifest.mapping)
         with prepared_job(git, manifest, source) as directory:
             actual = container_result(directory, manifest.image_id)
 

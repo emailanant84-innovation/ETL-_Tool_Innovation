@@ -17,6 +17,8 @@ from etl_workbench.git_source import (
     excerpt,
     sha256,
 )
+from etl_workbench.mapping_engine import prepare_input
+from etl_workbench.mappings import feature_mapping
 from etl_workbench.release_contract import HARNESS, canonical_json, fingerprint_fixture
 
 router = APIRouter(prefix="/api", tags=["Git traceability and releases"])
@@ -70,7 +72,11 @@ def source_file(git: GitSource, commit: str, path: str) -> tuple[s.ManifestFile,
     return s.ManifestFile(path=path, sha256=sha256(blob)), blob
 
 
-@router.get("/features/{feature_id}/releases", response_model=list[s.ReleaseView])
+@router.get(
+    "/features/{feature_id}/releases",
+    response_model=list[s.ReleaseView],
+    response_model_exclude_unset=True,
+)
 def list_releases(feature_id: UUID, db: Db):
     require(db, m.Feature, feature_id)
     return db.scalars(
@@ -81,7 +87,12 @@ def list_releases(feature_id: UUID, db: Db):
     ).all()
 
 
-@router.post("/features/{feature_id}/releases", status_code=201, response_model=s.ReleaseView)
+@router.post(
+    "/features/{feature_id}/releases",
+    status_code=201,
+    response_model=s.ReleaseView,
+    response_model_exclude_unset=True,
+)
 def create_release(feature_id: UUID, payload: s.ReleaseCreate, db: Db, git: Git):
     require(db, m.Feature, feature_id)
     if not (
@@ -90,10 +101,12 @@ def create_release(feature_id: UUID, payload: s.ReleaseCreate, db: Db, git: Git)
         and payload.expected_path.endswith(".jsonl")
     ):
         raise HTTPException(422, "Choose a Python job, CSV input, and JSONL expected output.")
+    mapping = feature_mapping(db, feature_id, payload.mapping_id) if payload.mapping_id else None
     try:
         job, job_data = source_file(git, payload.commit_sha, payload.job_path)
         compile(job_data, payload.job_path, "exec")
-        input_file, _ = source_file(git, payload.commit_sha, payload.input_path)
+        input_file, input_data = source_file(git, payload.commit_sha, payload.input_path)
+        prepare_input(input_data, mapping)
         expected_file, expected_data = source_file(git, payload.commit_sha, payload.expected_path)
         expected = fingerprint_fixture(expected_data)
     except SyntaxError as exc:
@@ -112,6 +125,7 @@ def create_release(feature_id: UUID, payload: s.ReleaseCreate, db: Db, git: Git)
         .options(selectinload(m.StorySubtask.code_links))
     ).all()
     manifest = s.ReleaseManifest(
+        mapping=mapping,
         feature_id=feature_id,
         version=payload.version,
         commit_sha=payload.commit_sha,
@@ -136,6 +150,8 @@ def create_release(feature_id: UUID, payload: s.ReleaseCreate, db: Db, git: Git)
             for req in requirements
         ],
     ).model_dump(mode="json")
+    if mapping is None:
+        manifest.pop("mapping")
 
     release = m.Release(
         feature_id=feature_id,
@@ -152,7 +168,11 @@ def create_release(feature_id: UUID, payload: s.ReleaseCreate, db: Db, git: Git)
     return release
 
 
-@router.post("/releases/{release_id}/approve", response_model=s.ReleaseView)
+@router.post(
+    "/releases/{release_id}/approve",
+    response_model=s.ReleaseView,
+    response_model_exclude_unset=True,
+)
 def approve_release(release_id: UUID, payload: s.ReleaseApprove, db: Db):
     release = require(db, m.Release, release_id)
     if (

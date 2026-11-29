@@ -1,9 +1,7 @@
 """Run an approved and verified PySpark release against a landed development batch."""
 
 import argparse
-import csv
 from datetime import UTC, datetime, timedelta
-from io import StringIO
 from uuid import UUID
 
 from sqlalchemy import select
@@ -14,34 +12,11 @@ from etl_workbench import models as m
 from etl_workbench import verify_release
 from etl_workbench.database import build_engine, database_url
 from etl_workbench.git_source import GitSource, GitUnavailable, configured_git_source, sha256
+from etl_workbench.mapping_engine import parse_csv, prepare_input
 from etl_workbench.release_contract import fingerprint_rows
 from etl_workbench.schemas import as_utc
 
-MAX_CSV_BYTES = 1_048_576
 RUN_WINDOW = timedelta(seconds=verify_release.TIMEOUT_SECONDS + 45)
-
-
-def parse_csv(content: bytes) -> tuple[list[str], list[list[str]]]:
-    if not content or len(content) > MAX_CSV_BYTES:
-        raise ValueError("Choose a nonempty CSV file of 1 MiB or less.")
-    try:
-        text = content.decode("utf-8-sig")
-        if "\0" in text:
-            raise ValueError("CSV files must contain UTF-8 text.")
-        reader = csv.reader(StringIO(text, newline=""), strict=True)
-        columns = next((row for row in reader if row), [])
-        if (
-            not columns
-            or any(not column.strip() for column in columns)
-            or len(columns) != len(set(columns))
-        ):
-            raise ValueError("The CSV header must contain distinct, nonempty column names.")
-        rows = [row for row in reader if row]
-    except (UnicodeError, csv.Error) as exc:
-        raise ValueError("The input must be a well-formed UTF-8 CSV file.") from exc
-    if any(len(row) != len(columns) for row in rows):
-        raise ValueError("Every CSV record must have the same number of fields as the header.")
-    return columns, rows
 
 
 def land_batch(
@@ -122,7 +97,8 @@ def run_batch(db: Session, release: m.Release, batch: m.RawBatch, git: GitSource
     try:
         if sha256(content) != digest:
             raise verify_release.VerificationError("The raw batch fingerprint has changed.")
-        with verify_release.prepared_job(git, manifest, content) as directory:
+        source = prepare_input(content, manifest.mapping)
+        with verify_release.prepared_job(git, manifest, source) as directory:
             output = verify_release.container_rows(directory, manifest.image_id)
         fingerprint = fingerprint_rows(output)
         if datetime.now(UTC) >= started_at + RUN_WINDOW:

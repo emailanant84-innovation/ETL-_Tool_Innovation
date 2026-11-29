@@ -10,8 +10,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from etl_workbench import models, pipeline, verify_release
-from etl_workbench.git_source import GitSource
-from etl_workbench.release_contract import RowFingerprint
+from etl_workbench.git_source import GitSource, sha256
+from etl_workbench.mapping_engine import MAX_CSV_BYTES, parse_csv
+from etl_workbench.release_contract import RowFingerprint, canonical_json
 
 IMAGE_ID = os.environ.get("ETL_TEST_SPARK_IMAGE_ID")
 JOB = "examples/normalize_customers.py"
@@ -147,6 +148,8 @@ def test_approval_freezes_manifest_and_verification_records_outcomes(
     manifest = candidate["manifest"]
     assert manifest["requirements"][0]["code_links"] == [link]
     assert candidate["approved_at"] is None
+    assert "mapping" not in manifest
+    assert sha256(canonical_json(manifest)) == candidate["manifest_sha256"]
     assert (
         client.post(
             f"/api/releases/{release_id}/approve",
@@ -193,7 +196,9 @@ def test_approved_pyspark_release_matches_csv_fixture(
 ):
     feature_id, _, _ = requirement
     repo, sha = repository
-    candidate = create_candidate(client, feature_id, sha)
+    reference = create_reference_version(client, feature_id, "v1", "mx")
+    mapping = create_country_mapping(client, feature_id, "v1", reference["id"])
+    candidate = create_candidate(client, feature_id, sha, mapping_id=mapping["id"])
     approval = approve(client, candidate)
     with Session(client.app.state.engine) as db:
         release = db.get(models.Release, UUID(approval["id"]))
@@ -215,12 +220,16 @@ def test_approved_pyspark_release_matches_csv_fixture(
     run = state["runs"][0]
     assert run["verification_id"] == check_id
     assert run["output_rows"] == 1
+    assert run["mapping_version"] == "Customer fields · v1"
     assert state["latest_published_run_id"] == run["id"]
     output = client.get(f"/api/pipeline/runs/{run['id']}/output").json()
     assert dict(zip(output["columns"], output["rows"][0], strict=True)) == {
         "customer_id": "C-007",
-        "country": "CA",
+        "country": "MX",
     }
+
+    preview = client.get(f"/api/mappings/{mapping['id']}/preview", params={"batch_id": batch["id"]})
+    assert preview.json()["rows"][0] == ["C-007", "mx"]
 
 
 def upload_csv(client: TestClient, feature_id: str, csv: str) -> dict:
@@ -277,7 +286,7 @@ def test_batch_landing_is_feature_scoped_validated_and_preserves_raw_data(
     upload_invalid(b"key,key\n1,2\n", 422)
     upload_invalid(b'key,note\n1,"unterminated\n', 422)
     upload_invalid(b"key,note\n1\n", 422)
-    upload_invalid(b"key\n" + b"x" * pipeline.MAX_CSV_BYTES, 413)
+    upload_invalid(b"key\n" + b"x" * MAX_CSV_BYTES, 413)
     assert client.get(f"/api/features/{feature}/pipeline").json()["batches"] == [batch]
     other = create(client, "/features", {"title": "Other feature"})
     assert upload_csv(client, other["id"], content.decode())["id"] != batch["id"]
@@ -345,3 +354,124 @@ def test_pipeline_keeps_last_publication_after_failure_and_out_of_order_completi
         ["C-001", "GB"]
     ]
     assert client.get(f"/api/pipeline/runs/{failed.id}/output").status_code == 409
+
+
+def create_reference_version(
+    client: TestClient, feature_id: str, version: str, target: str
+) -> dict:
+    return create(
+        client,
+        f"/features/{feature_id}/references",
+        {
+            "name": "Country aliases",
+            "version": version,
+            "entries": [{"source": "ca", "target": target}],
+        },
+    )
+
+
+def create_country_mapping(
+    client: TestClient,
+    feature_id: str,
+    version: str,
+    reference_id: str,
+    policy: str = "keep",
+) -> dict:
+    return create(
+        client,
+        f"/features/{feature_id}/mappings",
+        {
+            "name": "Customer fields",
+            "version": version,
+            "fields": [
+                {"source": "customer_id", "target": "customer_id", "operation": "trim"},
+                {
+                    "source": "country",
+                    "target": "country",
+                    "operation": "lookup",
+                    "reference_id": reference_id,
+                    "on_unmapped": policy,
+                },
+            ],
+        },
+    )
+
+
+def test_mapping_and_lookup_versions_are_pinned_through_preview_and_execution(
+    client: TestClient,
+    repository: tuple[Path, str],
+    requirement: tuple[str, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    feature, _, _ = requirement
+    repo, sha = repository
+    reference = create_reference_version(client, feature, "v1", "mx")
+    mapping = create_country_mapping(client, feature, "v1", reference["id"])
+    candidate = create_candidate(client, feature, sha, mapping_id=mapping["id"])
+    release = approve(client, candidate)
+    assert release["manifest"]["mapping"] == mapping
+    assert sha256(canonical_json(release["manifest"])) == release["manifest_sha256"]
+
+    newer_reference = create_reference_version(client, feature, "v2", "us")
+    newer_mapping = create_country_mapping(client, feature, "v2", newer_reference["id"])
+    batch = upload_csv(client, feature, "customer_id,country\n C-008 ,ca\n")
+    for selected, code in [(mapping, "mx"), (newer_mapping, "us")]:
+        result = client.get(
+            f"/api/mappings/{selected['id']}/preview", params={"batch_id": batch["id"]}
+        )
+        assert result.status_code == 200, result.text
+        assert result.json()["rows"] == [["C-008", code]]
+    raw = client.get(f"/api/pipeline/batches/{batch['id']}/preview")
+    assert raw.json()["rows"] == [[" C-008 ", "ca"]]
+
+    def fixture_result(directory, _image):
+        _, rows = parse_csv((directory / "source.csv").read_bytes())
+        assert rows == [["C-002", "gb"], ["C-001", "in"], ["", "us"]]
+        manifest = release["manifest"]
+        return RowFingerprint(manifest["expected_rows"], manifest["expected_rows_sha256"])
+
+    monkeypatch.setattr(verify_release, "container_result", fixture_result)
+    with Session(client.app.state.engine) as db:
+        row = db.get(models.Release, UUID(release["id"]))
+        result = verify_release.verify(db, row, GitSource(repo))
+        assert result.outcome.value == "passed", result.detail
+
+    def batch_result(directory, _image):
+        _, rows = parse_csv((directory / "source.csv").read_bytes())
+        assert rows == [["C-008", "mx"]]
+        return [{"customer_id": "C-008", "country": "MX"}]
+
+    monkeypatch.setattr(verify_release, "container_rows", batch_result)
+    run = run_batch(client, release["id"], batch["id"], repo)
+    assert run.status.value == "succeeded", run.detail
+
+
+def test_mapping_errors_are_reported_and_versions_stay_feature_scoped(
+    client: TestClient,
+    requirement: tuple[str, str, str],
+):
+    feature, _, _ = requirement
+    reference = create_reference_version(client, feature, "v1", "mx")
+    mapping = create_country_mapping(client, feature, "v1", reference["id"], policy="error")
+    other = create(client, "/features", {"title": "Different feature"})["id"]
+    duplicate = client.post(
+        f"/api/features/{feature}/references",
+        json={"name": reference["name"], "version": "v1", "entries": reference["entries"]},
+    )
+    assert duplicate.status_code == 409
+    foreign = client.post(
+        f"/api/features/{other}/mappings",
+        json={"name": "Customer fields", "version": "v1", "fields": mapping["fields"]},
+    )
+    assert foreign.status_code == 422
+    batch = upload_csv(client, feature, "customer_id,country\n C-008 ,gb\n")
+    rejected = client.get(
+        f"/api/mappings/{mapping['id']}/preview", params={"batch_id": batch["id"]}
+    )
+    assert rejected.status_code == 422
+    assert "No lookup match for 'country' in data row 1" in rejected.json()["detail"]
+    other_batch = upload_csv(client, other, "customer_id,country\n C-008 ,ca\n")
+    wrong = client.get(
+        f"/api/mappings/{mapping['id']}/preview", params={"batch_id": other_batch["id"]}
+    )
+    assert wrong.status_code == 404

@@ -6,6 +6,7 @@ import {
   GitPullRequest,
   History,
   LayoutList,
+  ListFilter,
   Link2,
   PackageCheck,
   ListTree,
@@ -16,6 +17,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { CodeLinkPreview } from "./code-link";
 import { WorkForm, type FormSpec } from "./forms";
+import { MappingWorkbench } from "./mappings";
 import { DevelopmentPipeline } from "./pipeline";
 import { ReleasePanel } from "./releases";
 import {
@@ -40,6 +42,7 @@ const tabs = [
   { id: "runs", label: "Run History", icon: History },
   { id: "releases", label: "Releases", icon: PackageCheck },
   { id: "pipeline", label: "Pipeline", icon: Workflow },
+  { id: "mappings", label: "Mappings", icon: ListFilter },
 ] as const;
 type Tab = (typeof tabs)[number]["id"];
 
@@ -249,7 +252,7 @@ function App() {
         break;
       case "release":
         void mutate(async () => {
-          await api(path + "/releases", "POST", payload);
+          await api(path + "/releases", "POST", { ...payload, mapping_id: payload.mapping_id || null });
           setReleaseRevision((revision) => revision + 1);
         });
         break;
@@ -457,6 +460,7 @@ function App() {
                   createRelease={() => openForm({ type: "release" })}
                 />
               )}
+              {tab === "mappings" && <MappingWorkbench key={shown.id} featureId={shown.id} />}
               {tab === "pipeline" && <DevelopmentPipeline key={shown.id} featureId={shown.id} />}
               {tab === "runs" && (
                 <section aria-labelledby="runs-title">
@@ -478,7 +482,7 @@ function App() {
           )}
         </main>
       </div>
-      {form && <WorkForm spec={form} requirements={requirements} saving={saving} error={error}
+      {form && <WorkForm spec={form} featureId={shown?.id} requirements={requirements} saving={saving} error={error}
         close={closeForm} submit={submit} />}
     </>
   );
