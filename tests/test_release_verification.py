@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from uuid import UUID
 
@@ -8,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from etl_workbench import models, verify_release
+from etl_workbench import models, pipeline, verify_release
 from etl_workbench.git_source import GitSource
 from etl_workbench.release_contract import RowFingerprint
 
@@ -199,3 +200,148 @@ def test_approved_pyspark_release_matches_csv_fixture(
         check = verify_release.verify(db, release, GitSource(repo))
         assert check.outcome == models.VerificationOutcome.PASSED, check.detail
         assert check.actual_rows == 2
+
+        check_id = str(check.id)
+
+    batch = upload_csv(client, feature_id, "customer_id,country\n C-007 ,ca\n,us\n")
+    result = subprocess.run(
+        [sys.executable, "-m", "etl_workbench.pipeline", approval["id"], batch["id"]],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    state = client.get(f"/api/features/{feature_id}/pipeline").json()
+    run = state["runs"][0]
+    assert run["verification_id"] == check_id
+    assert run["output_rows"] == 1
+    assert state["latest_published_run_id"] == run["id"]
+    output = client.get(f"/api/pipeline/runs/{run['id']}/output").json()
+    assert dict(zip(output["columns"], output["rows"][0], strict=True)) == {
+        "customer_id": "C-007",
+        "country": "CA",
+    }
+
+
+def upload_csv(client: TestClient, feature_id: str, csv: str) -> dict:
+    response = client.post(
+        f"/api/features/{feature_id}/pipeline/batches",
+        params={"filename": "source.csv"},
+        headers={"Content-Type": "text/csv"},
+        content=csv.encode(),
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def run_batch(client: TestClient, release_id: str, batch_id: str, repo: Path) -> models.PipelineRun:
+    with Session(client.app.state.engine, expire_on_commit=False) as db:
+        return pipeline.run_batch(
+            db,
+            db.get(models.Release, UUID(release_id)),
+            db.get(models.RawBatch, UUID(batch_id)),
+            GitSource(repo),
+        )
+
+
+def test_batch_landing_is_feature_scoped_validated_and_preserves_raw_data(
+    client: TestClient,
+    requirement: tuple[str, str, str],
+):
+    feature, _, _ = requirement
+    path = f"/api/features/{feature}/pipeline/batches"
+    content = b'key,note\r\n C-01 ,"hello, world"\r\n'
+    batch = upload_csv(client, feature, content.decode())
+    duplicate = client.post(
+        path,
+        params={"filename": "renamed.csv"},
+        headers={"Content-Type": "text/csv"},
+        content=content,
+    )
+    assert duplicate.status_code == 200
+    assert duplicate.json() == batch
+    assert batch["filename"] == "source.csv"
+    assert batch["row_count"] == 1
+    raw = client.get(f"/api/pipeline/batches/{batch['id']}/preview")
+    assert raw.json()["rows"] == [[" C-01 ", "hello, world"]]
+
+    def upload_invalid(content: bytes, status: int) -> None:
+        response = client.post(
+            path,
+            params={"filename": "invalid.csv"},
+            headers={"Content-Type": "text/csv"},
+            content=content,
+        )
+        assert response.status_code == status, response.text
+
+    upload_invalid(b"key,key\n1,2\n", 422)
+    upload_invalid(b'key,note\n1,"unterminated\n', 422)
+    upload_invalid(b"key,note\n1\n", 422)
+    upload_invalid(b"key\n" + b"x" * pipeline.MAX_CSV_BYTES, 413)
+    assert client.get(f"/api/features/{feature}/pipeline").json()["batches"] == [batch]
+    other = create(client, "/features", {"title": "Other feature"})
+    assert upload_csv(client, other["id"], content.decode())["id"] != batch["id"]
+
+
+def test_pipeline_keeps_last_publication_after_failure_and_out_of_order_completion(
+    client: TestClient,
+    repository: tuple[Path, str],
+    requirement: tuple[str, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    feature_id, _, _ = requirement
+    repo, sha = repository
+    candidate = create_candidate(client, feature_id, sha)
+    release = approve(client, candidate)
+    release_id = release["id"]
+    endpoint = f"/api/features/{feature_id}/pipeline"
+    batch = upload_csv(client, feature_id, "customer_id,country\n C-001 ,gb\n")
+    newer_batch = upload_csv(client, feature_id, "customer_id,country\n C-002 ,in\n")
+
+    assert client.get(endpoint).json()["eligible_releases"] == []
+    with pytest.raises(verify_release.VerificationError, match="passing fixture"):
+        run_batch(client, release_id, batch["id"], repo)
+
+    manifest = release["manifest"]
+    monkeypatch.setattr(
+        verify_release,
+        "container_result",
+        lambda *_: RowFingerprint(manifest["expected_rows"], manifest["expected_rows_sha256"]),
+    )
+    with Session(client.app.state.engine) as db:
+        check = verify_release.verify(db, db.get(models.Release, UUID(release_id)), GitSource(repo))
+        check_id = str(check.id)
+    assert client.get(endpoint).json()["eligible_releases"] == [
+        {"id": release_id, "version": "0.2.0"}
+    ]
+
+    def successful_output(directory, _image):
+        assert (directory / "source.csv").read_bytes().startswith(b"customer_id,country")
+        return [{"customer_id": "C-002", "country": "IN"}]
+
+    def finish_newer_first(_directory, _image):
+        assert client.get(endpoint).json()["runs"][0]["status"] == "running"
+        monkeypatch.setattr(verify_release, "container_rows", successful_output)
+        assert run_batch(client, release_id, newer_batch["id"], repo).status == "succeeded"
+        return [{"customer_id": "C-001", "country": "GB"}]
+
+    monkeypatch.setattr(verify_release, "container_rows", finish_newer_first)
+    older_run = run_batch(client, release_id, batch["id"], repo)
+    assert older_run.status == "succeeded"
+
+    def fail(_directory, _image):
+        raise verify_release.VerificationError("The example batch failed.")
+
+    monkeypatch.setattr(verify_release, "container_rows", fail)
+    failed = run_batch(client, release_id, batch["id"], repo)
+    assert failed.status == "failed"
+    state = client.get(endpoint).json()
+    assert [row["status"] for row in state["runs"]] == ["failed", "succeeded", "succeeded"]
+    assert all(row["verification_id"] == check_id for row in state["runs"])
+    assert state["latest_published_run_id"] == state["runs"][1]["id"]
+    latest = client.get(f"/api/pipeline/runs/{state['latest_published_run_id']}/output")
+    assert latest.json()["rows"] == [["C-002", "IN"]]
+    assert client.get(f"/api/pipeline/runs/{older_run.id}/output").json()["rows"] == [
+        ["C-001", "GB"]
+    ]
+    assert client.get(f"/api/pipeline/runs/{failed.id}/output").status_code == 409

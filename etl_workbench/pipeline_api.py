@@ -1,0 +1,181 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, JsonValue
+from sqlalchemy import select
+from sqlalchemy.orm import joinedload
+
+from etl_workbench import models as m
+from etl_workbench.database import Db, require
+from etl_workbench.git_source import sha256
+from etl_workbench.pipeline import (
+    MAX_CSV_BYTES,
+    land_batch,
+    parse_csv,
+    passing_verification,
+    run_status,
+)
+from etl_workbench.schemas import Record, Timestamp
+
+router = APIRouter(prefix="/api", tags=["Development pipeline"])
+PREVIEW_ROWS = 100
+PREVIEW_COLUMNS = 50
+
+
+class BatchView(Record):
+    filename: str
+    sha256: str
+    columns: list[str]
+    row_count: int
+    created_at: Timestamp
+
+
+class RunView(BaseModel):
+    id: int
+    batch_id: UUID
+    release_id: UUID
+    release_version: str
+    verification_id: UUID
+    input_sha256: str
+    manifest_sha256: str
+    commit_sha: str
+    image_id: str
+    started_at: Timestamp
+    finished_at: Timestamp | None
+    status: str
+    detail: str
+    output_rows: int | None
+    output_sha256: str | None
+
+
+class EligibleRelease(Record):
+    version: str
+
+
+class PipelineView(BaseModel):
+    batches: list[BatchView]
+    runs: list[RunView]
+    latest_published_run_id: int | None
+    eligible_releases: list[EligibleRelease]
+
+
+class Preview(BaseModel):
+    columns: list[str]
+    rows: list[list[JsonValue]]
+    total_columns: int
+    total_rows: int
+
+
+async def read_csv(request: Request) -> bytes:
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "text/csv":
+        raise HTTPException(415, "Upload the file as text/csv.")
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > MAX_CSV_BYTES:
+            raise HTTPException(413, "Choose a CSV file of 1 MiB or less.")
+        content.extend(chunk)
+    return bytes(content)
+
+
+@router.post("/features/{feature_id}/pipeline/batches", status_code=201, response_model=BatchView)
+def upload_batch(
+    feature_id: UUID,
+    filename: Annotated[str, Query(min_length=1, max_length=200)],
+    content: Annotated[bytes, Depends(read_csv)],
+    response: Response,
+    db: Db,
+):
+    require(db, m.Feature, feature_id)
+    try:
+        batch, created = land_batch(db, feature_id, filename, content)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not created:
+        response.status_code = 200
+    return batch
+
+
+def run_view(run: m.PipelineRun) -> RunView:
+    return RunView(
+        id=run.id,
+        batch_id=run.batch_id,
+        release_id=run.release_id,
+        release_version=run.release.version,
+        verification_id=run.verification_id,
+        input_sha256=run.batch.sha256,
+        manifest_sha256=run.release.manifest_sha256,
+        commit_sha=run.release.manifest["commit_sha"],
+        image_id=run.release.manifest["image_id"],
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        status=run_status(run),
+        detail=run.detail,
+        output_rows=run.output_rows,
+        output_sha256=run.output_sha256,
+    )
+
+
+@router.get("/features/{feature_id}/pipeline", response_model=PipelineView)
+def feature_pipeline(feature_id: UUID, db: Db):
+    require(db, m.Feature, feature_id)
+    batches = db.scalars(
+        select(m.RawBatch)
+        .where(m.RawBatch.feature_id == feature_id)
+        .order_by(m.RawBatch.created_at.desc(), m.RawBatch.id)
+    ).all()
+    runs = db.scalars(
+        select(m.PipelineRun)
+        .join(m.PipelineRun.batch)
+        .where(m.RawBatch.feature_id == feature_id)
+        .options(joinedload(m.PipelineRun.batch), joinedload(m.PipelineRun.release))
+        .order_by(m.PipelineRun.id.desc())
+    ).all()
+    latest = next((run.id for run in runs if run.status == m.PipelineStatus.SUCCEEDED), None)
+    eligible = db.scalars(
+        select(m.Release)
+        .where(
+            m.Release.feature_id == feature_id,
+            m.Release.approved_at.is_not(None),
+            passing_verification().correlate(m.Release).exists(),
+        )
+        .order_by(m.Release.created_at.desc(), m.Release.id)
+    ).all()
+    return PipelineView(
+        batches=[BatchView.model_validate(batch) for batch in batches],
+        runs=[run_view(run) for run in runs],
+        latest_published_run_id=latest,
+        eligible_releases=[EligibleRelease.model_validate(release) for release in eligible],
+    )
+
+
+@router.get("/pipeline/batches/{batch_id}/preview", response_model=Preview)
+def raw_preview(batch_id: UUID, db: Db):
+    batch = require(db, m.RawBatch, batch_id)
+    if sha256(batch.content) != batch.sha256:
+        raise HTTPException(409, "The raw batch fingerprint has changed.")
+    columns, rows = parse_csv(batch.content)
+    return Preview(
+        columns=columns[:PREVIEW_COLUMNS],
+        rows=[row[:PREVIEW_COLUMNS] for row in rows[:PREVIEW_ROWS]],
+        total_columns=len(columns),
+        total_rows=len(rows),
+    )
+
+
+@router.get("/pipeline/runs/{run_id}/output", response_model=Preview)
+def curated_preview(run_id: int, db: Db):
+    run = db.get(m.PipelineRun, run_id)
+    if run is None:
+        raise HTTPException(404, "Pipeline run not found.")
+    if run.status != m.PipelineStatus.SUCCEEDED or run.output is None:
+        raise HTTPException(409, "Curated output is available for successful runs.")
+    columns = list(dict.fromkeys(key for row in run.output for key in row))
+    preview_columns = columns[:PREVIEW_COLUMNS]
+    return Preview(
+        columns=preview_columns,
+        rows=[[row.get(column) for column in preview_columns] for row in run.output[:PREVIEW_ROWS]],
+        total_columns=len(columns),
+        total_rows=len(run.output),
+    )
