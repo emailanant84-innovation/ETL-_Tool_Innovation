@@ -1,0 +1,449 @@
+import "@fontsource-variable/inter";
+import {
+  ArrowUpRight,
+  ClipboardCheck,
+  Code2,
+  GitPullRequest,
+  History,
+  LayoutList,
+  ListTree,
+  Plus,
+  Workflow,
+} from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { createRoot } from "react-dom/client";
+import { WorkForm, type FormSpec } from "./forms";
+import {
+  api,
+  outcomes,
+  requirementsOf,
+  stages,
+  subtaskKinds,
+  taskStates,
+  workStates,
+  type Feature,
+  type Run,
+  type TaskState,
+  type ValidationTask,
+  type WorkItem,
+} from "./model";
+import "./styles.css";
+
+const tabs = [
+  { id: "delivery", label: "Delivery", icon: ListTree },
+  { id: "validation", label: "Validation Epic", icon: ClipboardCheck },
+  { id: "runs", label: "Run History", icon: History },
+] as const;
+type Tab = (typeof tabs)[number]["id"];
+
+function StatusSelect<T extends string>({
+  states,
+  value,
+  label,
+  update,
+}: {
+  states: Record<T, string>;
+  value: T;
+  label: string;
+  update: (status: T) => void;
+}) {
+  return (
+    <select
+      className={"status status-" + value}
+      aria-label={label}
+      value={value}
+      onChange={(event) => update(event.target.value as T)}
+    >
+      {(Object.keys(states) as T[]).map((state) => (
+        <option key={state} value={state}>{states[state]}</option>
+      ))}
+    </select>
+  );
+}
+
+function Plan({
+  plan,
+  saving,
+  save,
+}: {
+  plan: ValidationTask;
+  saving: boolean;
+  save: (status: TaskState, note: string) => void;
+}) {
+  const [status, setStatus] = useState(plan.status);
+  const [note, setNote] = useState(plan.completion_note);
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    save(status, note);
+  }
+
+  return (
+    <form className="plan-form" onSubmit={submit}>
+      <div className="plan-controls">
+        <StatusSelect states={taskStates} value={status} label="Script Plan status" update={setStatus} />
+        <button className="button secondary" disabled={saving || (status === plan.status && note === plan.completion_note)}>
+          Save plan
+        </button>
+      </div>
+      <label>
+        Completion notes
+        <textarea value={note} onChange={(event) => setNote(event.target.value)} rows={3} maxLength={500} />
+      </label>
+    </form>
+  );
+}
+
+function App() {
+  const [features, setFeatures] = useState<WorkItem[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [feature, setFeature] = useState<Feature | null>(null);
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [tab, setTab] = useState<Tab>("delivery");
+  const [form, setForm] = useState<FormSpec | null>(null);
+  const [error, setError] = useState("");
+  const [ready, setReady] = useState(false);
+  const [highlight, setHighlight] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    async function loadFeatures() {
+      try {
+        const items = await api<WorkItem[]>("/features");
+        if (!active) return;
+        setFeatures(items);
+        setActiveId(items[0]?.id ?? null);
+        setReady(true);
+      } catch (failure) {
+        if (active) setError((failure as Error).message);
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void loadFeatures();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!activeId) return;
+    let active = true;
+    Promise.all([
+      api<Feature>("/features/" + activeId),
+      api<Run[]>("/features/" + activeId + "/runs"),
+    ]).then(([item, history]) => {
+      if (!active) return;
+      setFeature(item);
+      setRuns(history);
+    }).catch((failure: Error) => {
+      if (active) setError(failure.message);
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [activeId]);
+
+  useEffect(() => {
+    if (!highlight) return;
+    const target = document.getElementById(highlight);
+    const script = target?.closest("details");
+    if (script) script.open = true;
+    target?.focus();
+  }, [tab, highlight]);
+
+  function choose(id: string) {
+    if (id === activeId) return;
+    setError("");
+    setLoading(true);
+    setTab("delivery");
+    setHighlight("");
+    setActiveId(id);
+  }
+
+  function openForm(spec: FormSpec) {
+    setError("");
+    setForm(spec);
+  }
+
+  function closeForm() {
+    setError("");
+    setForm(null);
+  }
+
+  async function mutate(operation: () => Promise<void>) {
+    if (saving) return;
+    setError("");
+    setSaving(true);
+    try {
+      await operation();
+      setForm(null);
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function refresh(id: string) {
+    const item = await api<Feature>("/features/" + id);
+    setFeature(item);
+    setFeatures((items) => items.map((existing) => existing.id === id ? item : existing));
+  }
+
+  function update(path: string, payload: object, method = "PATCH") {
+    if (!feature) return;
+    void mutate(async () => {
+      await api(path, method, payload);
+      try {
+        await refresh(feature.id);
+      } catch {
+        setError("Saved. Reload the page to see the latest changes.");
+      }
+    });
+  }
+
+  function submit(data: FormData) {
+    const payload = Object.fromEntries(data);
+    if (form?.type === "feature") {
+      void mutate(async () => {
+        const item = await api<Feature>("/features", "POST", payload);
+        setFeatures((items) => [...items, item]);
+        setFeature(item);
+        setRuns([]);
+        setActiveId(item.id);
+        setTab("delivery");
+        setHighlight("");
+      });
+      return;
+    }
+    if (!feature || !form) return;
+
+    const path = "/features/" + feature.id;
+    switch (form.type) {
+      case "story":
+        update(path + "/stories", payload, "POST");
+        break;
+      case "subtask":
+        update("/stories/" + form.storyId + "/subtasks", payload, "POST");
+        break;
+      case "script":
+        update(path + "/scripts", { ...payload, requirement_ids: data.getAll("requirement_ids") }, "POST");
+        break;
+      case "finding":
+        update(path + "/findings", payload, "POST");
+        break;
+      case "run":
+        void mutate(async () => {
+          const result = await api<Run>("/scripts/" + form.scriptId + "/runs", "POST", payload);
+          setRuns((history) => [result, ...history]);
+          setTab("runs");
+        });
+        break;
+    }
+  }
+
+  const shown = feature?.id === activeId ? feature : null;
+  const requirements = shown ? requirementsOf(shown) : [];
+
+  return (
+    <>
+      <header className="topbar">
+        <span className="brand-icon"><Workflow size={20} /></span>
+        <span>ETL Workbench</span>
+      </header>
+      <div className="shell">
+        <aside className="sidebar" aria-label="Features">
+          <div className="sidebar-heading">
+            <h2>Features</h2>
+            <button className="icon-button" aria-label="New Feature" disabled={!ready || saving} onClick={() => openForm({ type: "feature" })}>
+              <Plus size={18} />
+            </button>
+          </div>
+          <nav className="feature-nav" aria-label="Feature list">
+            {features.map((item) => (
+              <button key={item.id} className={item.id === activeId ? "current" : ""}
+                aria-current={item.id === activeId ? "page" : undefined}
+                disabled={saving} onClick={() => choose(item.id)}>
+                <LayoutList size={16} />
+                <span>{item.title}</span>
+                <span className={"indicator status-" + item.status} title={workStates[item.status]} />
+              </button>
+            ))}
+            {ready && !features.length && <p className="muted">No features yet.</p>}
+          </nav>
+        </aside>
+        <main className="content">
+          {error && !form && <p className="error" role="alert">{error}</p>}
+          {loading && !shown && <p role="status" className="muted">Loading workspace…</p>}
+          {ready && !loading && !activeId && (
+            <section className="empty-workspace">
+              <span className="empty-icon"><GitPullRequest size={26} /></span>
+              <h1>Create your first feature</h1>
+              <p>Organize user stories and technical requirements with a linked Validation Epic.</p>
+              <button className="button primary" onClick={() => openForm({ type: "feature" })}>
+                <Plus size={16} /> New Feature
+              </button>
+            </section>
+          )}
+          {shown && (
+            <>
+              <div className="feature-heading">
+                <div>
+                  <h1>{shown.title}</h1>
+                  {shown.description && <p className="description">{shown.description}</p>}
+                </div>
+                <StatusSelect states={workStates} value={shown.status} label="Feature status"
+                  update={(status) => update("/features/" + shown.id + "/status", { status })} />
+              </div>
+              <nav className="tabbar" aria-label="Feature views">
+                {tabs.map(({ id, label, icon: Icon }) => (
+                  <button key={id} aria-current={tab === id ? "page" : undefined}
+                    onClick={() => { setTab(id); setHighlight(""); }}>
+                    <Icon size={16} /> {label}
+                  </button>
+                ))}
+              </nav>
+              {tab === "delivery" && (
+                <section aria-labelledby="delivery-title">
+                  <div className="section-heading">
+                    <h2 id="delivery-title">User stories</h2>
+                    <button className="button primary" onClick={() => openForm({ type: "story" })}>
+                      <Plus size={16} /> Add Story
+                    </button>
+                  </div>
+                  {shown.stories.length === 0 && <p className="empty-panel">Add a user story to start capturing requirements.</p>}
+                  {shown.stories.map((story) => (
+                    <article className="panel story" key={story.id}>
+                      <div className="item-heading">
+                        <div>
+                          <h3>{story.title}</h3>
+                          {story.description && <p className="description">{story.description}</p>}
+                        </div>
+                        <StatusSelect states={workStates} value={story.status} label={story.title + " status"}
+                          update={(status) => update("/stories/" + story.id + "/status", { status })} />
+                      </div>
+                      {story.subtasks.map((subtask) => (
+                        <div className="subtask item-heading" key={subtask.id} id={subtask.id} tabIndex={-1}>
+                          <div>
+                            <span className="item-type">{subtaskKinds[subtask.kind]}</span>
+                            <h4>{subtask.title}</h4>
+                            {subtask.description && <p className="description">{subtask.description}</p>}
+                            <div className="links linked-scripts">
+                              {shown.scripts.filter((script) => script.requirement_ids.includes(subtask.id)).map((script) => (
+                                <button className="link-button" key={script.id} onClick={() => {
+                                  setHighlight(script.id);
+                                  setTab("validation");
+                                }}>
+                                  <Code2 size={13} /> {script.title}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <StatusSelect states={workStates} value={subtask.status} label={subtask.title + " status"}
+                            update={(status) => update("/subtasks/" + subtask.id + "/status", { status })} />
+                        </div>
+                      ))}
+                      <button className="button secondary add-subtask" onClick={() => openForm({ type: "subtask", storyId: story.id })}>
+                        <Plus size={15} /> Add Subtask
+                      </button>
+                    </article>
+                  ))}
+                </section>
+              )}
+              {tab === "validation" && (
+                <section aria-labelledby="validation-title">
+                  <div className="section-heading">
+                    <h2 id="validation-title">Validation tasks</h2>
+                    <span className="muted">{shown.validation_epic.tasks.filter((task) => task.status === "complete").length} of {shown.validation_epic.tasks.length} complete</span>
+                  </div>
+                  {shown.validation_epic.tasks.map((task) => (
+                    <article className="panel validation-task" key={task.id}>
+                      <div className="item-heading">
+                        <h3>{stages[task.stage]}</h3>
+                        {task.stage !== "script_plan" && (
+                          <StatusSelect states={taskStates} value={task.status} label={stages[task.stage] + " status"}
+                            update={(status) => update("/validation-tasks/" + task.id + "/status", { status })} />
+                        )}
+                      </div>
+                      {task.stage === "script_plan" && (
+                        <Plan key={task.id + task.status + task.completion_note} plan={task} saving={saving}
+                          save={(status, completion_note) => update("/features/" + shown.id + "/script-plan", { status, completion_note }, "PUT")} />
+                      )}
+                      {task.stage === "script_execution" && (
+                        <>
+                          {shown.scripts.map((script) => (
+                            <details className="script" key={script.id}>
+                              <summary id={script.id}><Code2 size={16} />{script.title}</summary>
+                              <div className="script-body">
+                                <div className="links">
+                                  {requirements.filter((requirement) => script.requirement_ids.includes(requirement.id)).map((requirement) => (
+                                    <button className="link-button" key={requirement.id} onClick={() => {
+                                      setHighlight(requirement.id);
+                                      setTab("delivery");
+                                    }}>
+                                      {requirement.title} <ArrowUpRight size={13} />
+                                    </button>
+                                  ))}
+                                </div>
+                                <pre className="code">{script.source}</pre>
+                                <button className="button secondary" onClick={() => openForm({
+                                  type: "run", scriptId: script.id, scriptTitle: script.title,
+                                })}>Record Run</button>
+                              </div>
+                            </details>
+                          ))}
+                          {requirements.length === 0 && <p className="muted">Add a technical requirement before adding a script.</p>}
+                          <button className="button secondary task-action" disabled={requirements.length === 0}
+                            onClick={() => openForm({ type: "script" })}>
+                            <Plus size={15} /> Add Test Script
+                          </button>
+                        </>
+                      )}
+                      {task.stage === "script_findings" && (
+                        <>
+                          {shown.findings.map((finding) => (
+                            <div className="subtask item-heading" key={finding.id}>
+                              <div>
+                                <h4>{finding.title}</h4>
+                                {finding.description && <p className="description">{finding.description}</p>}
+                              </div>
+                              <StatusSelect states={taskStates} value={finding.status} label={finding.title + " status"}
+                                update={(status) => update("/findings/" + finding.id + "/status", { status })} />
+                            </div>
+                          ))}
+                          <button className="button secondary task-action" onClick={() => openForm({ type: "finding" })}>
+                            <Plus size={15} /> Add Finding
+                          </button>
+                        </>
+                      )}
+                    </article>
+                  ))}
+                </section>
+              )}
+              {tab === "runs" && (
+                <section aria-labelledby="runs-title">
+                  <div className="section-heading"><h2 id="runs-title">Script runs</h2></div>
+                  {runs.length === 0 && <p className="empty-panel">Recorded test results will appear here.</p>}
+                  {runs.map((run) => (
+                    <article className="panel item-heading" key={run.id}>
+                      <div>
+                        <h3>{run.script_title}</h3>
+                        <p className="muted">{new Date(run.created_at).toLocaleString()}</p>
+                        {run.notes && <p className="description">{run.notes}</p>}
+                      </div>
+                      <span className={"status status-" + run.outcome}>{outcomes[run.outcome]}</span>
+                    </article>
+                  ))}
+                </section>
+              )}
+            </>
+          )}
+        </main>
+      </div>
+      {form && <WorkForm spec={form} requirements={requirements} saving={saving} error={error}
+        close={closeForm} submit={submit} />}
+    </>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<App />);
