@@ -2,27 +2,19 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC
 from pathlib import Path
-from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from etl_workbench import models as m
 from etl_workbench import schemas as s
-from etl_workbench.database import build_engine, database_url, get_session
+from etl_workbench.database import Db, build_engine, database_url, require
+from etl_workbench.releases import router as releases_router
 
 router = APIRouter(prefix="/api")
-Db = Annotated[Session, Depends(get_session)]
-
-
-def require[T: m.Base](db: Session, model: type[T], item_id: UUID) -> T:
-    item = db.get(model, item_id)
-    if item is None:
-        raise HTTPException(404, "Work item not found.")
-    return item
 
 
 def stage_task(db: Session, feature_id: UUID, stage: m.ValidationStage) -> m.ValidationTask:
@@ -91,7 +83,9 @@ def get_feature(feature_id: UUID, db: Db):
         select(m.Feature)
         .where(m.Feature.id == feature_id)
         .options(
-            selectinload(m.Feature.stories).selectinload(m.Story.subtasks),
+            selectinload(m.Feature.stories)
+            .selectinload(m.Story.subtasks)
+            .selectinload(m.StorySubtask.code_links),
             epic.selectinload(m.ValidationTask.scripts).selectinload(m.TestScript.links),
             epic.selectinload(m.ValidationTask.findings),
         )
@@ -246,6 +240,7 @@ def create_app(url: str | None = None, *, serve_web: bool = False) -> FastAPI:
 
     app = FastAPI(title="Enterprise ETL Workbench", version="0.1.0", lifespan=lifespan)
     app.include_router(router)
+    app.include_router(releases_router)
     web_dist = Path(__file__).resolve().parents[1] / "web" / "dist"
     if serve_web and web_dist.is_dir():
         app.mount("/", StaticFiles(directory=web_dist, html=True), name="workbench")

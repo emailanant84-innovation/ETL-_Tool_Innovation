@@ -183,7 +183,7 @@ pre.code { overflow: auto; padding: 12px; color: #d6ebe7; background: #15292f; b
 .error { padding: 10px 12px; margin-bottom: 12px; background: #fceae6; border: 1px solid #efc2b8; border-radius: 7px; color: #8a3024; }
 
 @media (max-width: 760px) {
-  .shell { grid-template-columns: 1fr; }
+  .shell { grid-template-columns: minmax(0, 1fr); }
   .sidebar { padding: 10px 14px; border-right: 0; border-bottom: 1px solid var(--border); }
   .feature-nav { display: flex; overflow-x: auto; }
   .feature-nav button { min-width: max-content; }
@@ -196,3 +196,24 @@ pre.code { overflow: auto; padding: 12px; color: #d6ebe7; background: #15292f; b
   .tabbar { gap: 3px; }
 }
 .linked-scripts:not(:empty) { margin-top: 8px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.requirement-code { display: grid; justify-items: start; gap: 7px; margin-top: 9px; }
+.code-link { min-width: 0; max-width: 100%; }
+.code-link span, .git-digest, .manifest-files dd { overflow-wrap: anywhere; }
+.code-link .git-digest { margin-top: 7px; }
+.code-link pre { max-height: 260px; }
+.item-heading > div { min-width: 0; }
+.release-actions, .release-card > summary { display: flex; align-items: center; gap: 8px; }
+.release-card > summary { justify-content: space-between; cursor: pointer; }
+.manifest-files { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 16px; row-gap: 7px; }
+.manifest-files dt { color: var(--muted); }
+.manifest-files dd { margin: 0; }
+.manifest-detail { margin-bottom: 12px; }
+.manifest-detail summary { cursor: pointer; color: var(--accent-dark); }
+.manifest-detail pre { max-height: 280px; }
+.verification-history { display: grid; gap: 6px; }
+.status-error { color: #8e3a30; background: #fdece8; }
+@media (max-width: 440px) {
+  .manifest-files { display: block; }
+  .manifest-files dd { margin-bottom: 9px; }
+}
