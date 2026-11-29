@@ -1,0 +1,227 @@
+"""Operator CLI for repeatable file-based checks of approved PySpark releases."""
+
+import argparse
+import json
+import os
+import selectors
+import subprocess
+import tempfile
+import time
+from contextlib import suppress
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from sqlalchemy.orm import Session
+
+from etl_workbench import models as m
+from etl_workbench.database import build_engine, database_url
+from etl_workbench.git_source import GitSource, GitUnavailable, configured_git_source, sha256
+from etl_workbench.release_contract import (
+    HARNESS,
+    MAX_ROWS,
+    RESULT_PREFIX,
+    RowFingerprint,
+    canonical_json,
+    fingerprint_fixture,
+    fingerprint_rows,
+)
+from etl_workbench.schemas import ManifestFile, ReleaseManifest
+
+MAX_LOG_BYTES = 4 * 1024 * 1024
+TIMEOUT_SECONDS = 120
+
+
+class VerificationError(RuntimeError):
+    pass
+
+
+def capture_output(command: list[str]) -> bytes:
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    output = bytearray()
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+        assert process.stdout is not None
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise VerificationError("The PySpark verification timed out.")
+                    chunk = os.read(process.stdout.fileno(), 64 * 1024)
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                    if len(output) > MAX_LOG_BYTES:
+                        raise VerificationError(
+                            "The PySpark verification exceeded its output limit."
+                        )
+            if code := process.wait(timeout=max(0.001, deadline - time.monotonic())):
+                raise VerificationError(f"The PySpark container exited with status {code}.")
+        finally:
+            if process.poll() is None:
+                process.kill()
+    return bytes(output)
+
+
+def container_result(directory: Path, image_id: str) -> RowFingerprint:
+    name = f"etl-verify-{uuid4().hex}"
+    command = [
+        "docker",
+        "run",
+        "--rm",
+        "--pull=never",
+        "--name",
+        name,
+        "--network=none",
+        "--read-only",
+        "--user=185:185",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--cpus=2",
+        "--memory=2g",
+        "--pids-limit=256",
+        "--log-driver=none",
+        "--tmpfs=/tmp:rw,nosuid,nodev,size=1g",
+        "--workdir=/tmp",
+        "--env=HOME=/tmp",
+        "--env=SPARK_LOCAL_IP=127.0.0.1",
+        "--env=PYTHONDONTWRITEBYTECODE=1",
+        "--mount",
+        f"type=bind,source={directory},target=/workbench,readonly",
+        "--entrypoint=/opt/spark/bin/spark-submit",
+        image_id,
+        "--master",
+        "local[2]",
+        "--driver-memory",
+        "768m",
+        "--conf",
+        "spark.driver.maxResultSize=32m",
+        "--conf",
+        "spark.ui.enabled=false",
+        "--conf",
+        "spark.driver.host=127.0.0.1",
+        "--conf",
+        "spark.driver.bindAddress=127.0.0.1",
+        "/workbench/harness.py",
+        "/workbench/approved_job.py",
+        "/workbench/source.csv",
+        str(MAX_ROWS),
+    ]
+    try:
+        output = capture_output(command)
+    except OSError as exc:
+        raise VerificationError("Docker is unavailable on the verifier host.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise VerificationError("The PySpark verification timed out.") from exc
+    finally:
+        # Also clean up a container if the client timed out or was interrupted.
+        with suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(
+                ["docker", "rm", "-f", name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+
+    results = [
+        line.removeprefix(RESULT_PREFIX)
+        for line in output.splitlines()
+        if line.startswith(RESULT_PREFIX)
+    ]
+    if len(results) != 1:
+        raise VerificationError("The PySpark job did not return exactly one verification result.")
+    try:
+        return fingerprint_rows(json.loads(results[0]))
+    except (UnicodeError, ValueError) as exc:
+        raise VerificationError("The PySpark job returned invalid or oversized JSON rows.") from exc
+
+
+def verified_blob(git: GitSource, commit: str, file: ManifestFile) -> bytes:
+    data = git.read_blob(commit, file.path)
+    if sha256(data) != file.sha256:
+        raise VerificationError("A Git file does not match the approved manifest.")
+    return data
+
+
+def verify(db: Session, release: m.Release, git: GitSource) -> m.ReleaseCheck:
+    if release.approved_at is None:
+        raise VerificationError("Approve the release before running verification.")
+    if sha256(canonical_json(release.manifest)) != release.manifest_sha256:
+        raise VerificationError("The stored release manifest fingerprint has changed.")
+    manifest = ReleaseManifest.model_validate(release.manifest)
+    if manifest.feature_id != release.feature_id or manifest.version != release.version:
+        raise VerificationError("The release identity does not match its manifest.")
+
+    actual = None
+    try:
+        job = verified_blob(git, manifest.commit_sha, manifest.job)
+        source = verified_blob(git, manifest.commit_sha, manifest.input_file)
+        expected_file = verified_blob(git, manifest.commit_sha, manifest.expected_file)
+        expected = fingerprint_fixture(expected_file)
+        if expected != RowFingerprint(manifest.expected_rows, manifest.expected_rows_sha256):
+            raise VerificationError("The expected fixture does not match its recorded output.")
+        harness = HARNESS.read_bytes()
+        if sha256(harness) != manifest.harness_sha256:
+            raise VerificationError("Use the verifier version recorded by the release.")
+
+        with tempfile.TemporaryDirectory(prefix="etl-verification-", dir="/tmp") as work_dir:
+            directory = Path(work_dir)
+            directory.chmod(0o755)
+            for filename, data in (
+                ("harness.py", harness),
+                ("approved_job.py", job),
+                ("source.csv", source),
+            ):
+                path = directory / filename
+                path.write_bytes(data)
+                path.chmod(0o644)
+            actual = container_result(directory, manifest.image_id)
+
+        if actual == expected:
+            outcome, detail = m.VerificationOutcome.PASSED, "Output matched the approved fixture."
+        else:
+            outcome, detail = (
+                m.VerificationOutcome.FAILED,
+                "Output differs from the approved fixture.",
+            )
+    except (GitUnavailable, ValueError, VerificationError, OSError) as exc:
+        outcome = m.VerificationOutcome.ERROR
+        detail = (
+            "Could not prepare the verification files." if isinstance(exc, OSError) else str(exc)
+        )
+
+    check = m.ReleaseCheck(
+        release_id=release.id,
+        outcome=outcome,
+        detail=detail[:200],
+        actual_rows=actual.count if actual else None,
+        actual_sha256=actual.sha256 if actual else None,
+    )
+    db.add(check)
+    db.commit()
+    return check
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("release_id", type=UUID)
+    args = parser.parse_args()
+    engine = build_engine(database_url())
+    try:
+        with Session(engine) as db:
+            release = db.get(m.Release, args.release_id)
+            if release is None:
+                parser.exit(2, "Release not found.\n")
+            try:
+                check = verify(db, release, configured_git_source())
+            except VerificationError as exc:
+                parser.exit(2, f"{exc}\n")
+            print(f"{check.outcome.value}: {check.detail}")
+            return 0 if check.outcome == m.VerificationOutcome.PASSED else 1
+    finally:
+        engine.dispose()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -6,13 +6,17 @@ import {
   GitPullRequest,
   History,
   LayoutList,
+  Link2,
+  PackageCheck,
   ListTree,
   Plus,
   Workflow,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
+import { CodeLinkPreview } from "./code-link";
 import { WorkForm, type FormSpec } from "./forms";
+import { ReleasePanel } from "./releases";
 import {
   api,
   outcomes,
@@ -33,6 +37,7 @@ const tabs = [
   { id: "delivery", label: "Delivery", icon: ListTree },
   { id: "validation", label: "Validation Epic", icon: ClipboardCheck },
   { id: "runs", label: "Run History", icon: History },
+  { id: "releases", label: "Releases", icon: PackageCheck },
 ] as const;
 type Tab = (typeof tabs)[number]["id"];
 
@@ -105,6 +110,7 @@ function App() {
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
   const [highlight, setHighlight] = useState("");
+  const [releaseRevision, setReleaseRevision] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -232,6 +238,19 @@ function App() {
       case "finding":
         update(path + "/findings", payload, "POST");
         break;
+      case "code-link":
+        update("/requirements/" + form.requirementId + "/code-links", {
+          ...payload,
+          start_line: Number(data.get("start_line")),
+          end_line: Number(data.get("end_line")),
+        }, "POST");
+        break;
+      case "release":
+        void mutate(async () => {
+          await api(path + "/releases", "POST", payload);
+          setReleaseRevision((revision) => revision + 1);
+        });
+        break;
       case "run":
         void mutate(async () => {
           const result = await api<Run>("/scripts/" + form.scriptId + "/runs", "POST", payload);
@@ -338,6 +357,14 @@ function App() {
                                 </button>
                               ))}
                             </div>
+                            {subtask.kind === "technical_requirement" && (
+                              <div className="requirement-code">
+                                {subtask.code_links.map((link) => <CodeLinkPreview key={link.id} link={link} />)}
+                                <button className="button secondary" onClick={() => openForm({
+                                  type: "code-link", requirementId: subtask.id,
+                                })}><Link2 size={14} /> Link Git Code</button>
+                              </div>
+                            )}
                           </div>
                           <StatusSelect states={workStates} value={subtask.status} label={subtask.title + " status"}
                             update={(status) => update("/subtasks/" + subtask.id + "/status", { status })} />
@@ -419,6 +446,14 @@ function App() {
                     </article>
                   ))}
                 </section>
+              )}
+              {tab === "releases" && (
+                <ReleasePanel
+                  key={shown.id}
+                  featureId={shown.id}
+                  revision={releaseRevision}
+                  createRelease={() => openForm({ type: "release" })}
+                />
               )}
               {tab === "runs" && (
                 <section aria-labelledby="runs-title">

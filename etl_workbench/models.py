@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, DateTime, ForeignKey, String, Text, UniqueConstraint, func
 from sqlalchemy import Enum as DatabaseEnum
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -95,6 +95,10 @@ class StorySubtask(Item, Base):
         default=WorkflowStatus.TODO,
     )
 
+    code_links: Mapped[list["CodeLink"]] = relationship(
+        order_by=lambda: (CodeLink.created_at, CodeLink.id),
+    )
+
 
 class ValidationEpic(Item, Base):
     __tablename__ = "validation_epics"
@@ -168,3 +172,56 @@ class ScriptRun(Item, Base):
         DatabaseEnum(RunOutcome, native_enum=False, create_constraint=True),
     )
     notes: Mapped[str] = mapped_column(Text, default="")
+
+
+class CodeLink(Item, Base):
+    __tablename__ = "code_links"
+    __table_args__ = (
+        UniqueConstraint(
+            "requirement_id",
+            "commit_sha",
+            "path",
+            "start_line",
+            "end_line",
+            name="uq_code_link_location",
+        ),
+    )
+
+    requirement_id: Mapped[UUID] = mapped_column(ForeignKey("story_subtasks.id"), index=True)
+    commit_sha: Mapped[str] = mapped_column(String(64))
+    path: Mapped[str] = mapped_column(String(512))
+    start_line: Mapped[int]
+    end_line: Mapped[int]
+    blob_sha256: Mapped[str] = mapped_column(String(64))
+
+
+class Release(Item, Base):
+    __tablename__ = "releases"
+    __table_args__ = (UniqueConstraint("feature_id", "version", name="uq_feature_release_version"),)
+
+    feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), index=True)
+    version: Mapped[str] = mapped_column(String(48))
+    manifest: Mapped[dict] = mapped_column(JSON)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    checks: Mapped[list["ReleaseCheck"]] = relationship(
+        order_by=lambda: (ReleaseCheck.created_at.desc(), ReleaseCheck.id),
+    )
+
+
+class VerificationOutcome(StrEnum):
+    PASSED = "passed"
+    FAILED = "failed"
+    ERROR = "error"
+
+
+class ReleaseCheck(Item, Base):
+    __tablename__ = "release_checks"
+
+    release_id: Mapped[UUID] = mapped_column(ForeignKey("releases.id"), index=True)
+    outcome: Mapped[VerificationOutcome] = mapped_column(
+        DatabaseEnum(VerificationOutcome, native_enum=False, create_constraint=True),
+    )
+    detail: Mapped[str] = mapped_column(String(200))
+    actual_rows: Mapped[int | None]
+    actual_sha256: Mapped[str | None] = mapped_column(String(64))

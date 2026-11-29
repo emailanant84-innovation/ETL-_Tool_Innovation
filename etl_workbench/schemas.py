@@ -1,14 +1,23 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
+from etl_workbench.git_source import COMMIT_PATTERN
 from etl_workbench.models import (
     RunOutcome,
     SubtaskKind,
     TaskStatus,
     ValidationStage,
+    VerificationOutcome,
     WorkflowStatus,
 )
 
@@ -82,8 +91,18 @@ class WorkflowView(WorkItemView):
     status: WorkflowStatus
 
 
+class CodeLinkView(Record):
+    requirement_id: UUID
+    commit_sha: str
+    path: str
+    start_line: int
+    end_line: int
+    blob_sha256: str
+
+
 class SubtaskView(WorkflowView):
     kind: SubtaskKind
+    code_links: list[CodeLinkView]
 
 
 class StoryView(WorkflowView):
@@ -123,3 +142,83 @@ class RunView(Record):
     notes: str
     created_at: datetime
     script_title: str
+
+
+GitCommit = Annotated[str, StringConstraints(pattern=COMMIT_PATTERN)]
+GitPath = Annotated[str, StringConstraints(min_length=1, max_length=512)]
+Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+ImageId = Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
+ReleaseVersion = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")]
+
+
+def as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+Timestamp = Annotated[datetime, AfterValidator(as_utc)]
+
+
+class CodeLinkCreate(Input):
+    commit_sha: GitCommit
+    path: GitPath
+    start_line: int = Field(ge=1, le=1_000_000)
+    end_line: int = Field(ge=1, le=1_000_000)
+
+
+class CodeExcerpt(CodeLinkView):
+    source: str
+
+
+class ReleaseCreate(Input):
+    version: ReleaseVersion
+    commit_sha: GitCommit
+    job_path: GitPath
+    input_path: GitPath
+    expected_path: GitPath
+    image_id: ImageId
+
+
+class ReleaseApprove(Input):
+    manifest_sha256: Digest
+
+
+class ManifestFile(Input):
+    path: GitPath
+    sha256: Digest
+
+
+class RequirementSnapshot(Input):
+    id: UUID
+    title: str
+    description: str
+    code_links: list[CodeLinkView]
+
+
+class ReleaseManifest(Input):
+    feature_id: UUID
+    version: ReleaseVersion
+    commit_sha: GitCommit
+    image_id: ImageId
+    harness_sha256: Digest
+    job: ManifestFile
+    input_file: ManifestFile
+    expected_file: ManifestFile
+    expected_rows: int
+    expected_rows_sha256: Digest
+    requirements: list[RequirementSnapshot]
+
+
+class ReleaseCheckView(Record):
+    outcome: VerificationOutcome
+    detail: str
+    actual_rows: int | None
+    actual_sha256: str | None
+    created_at: Timestamp
+
+
+class ReleaseView(Record):
+    version: str
+    manifest_sha256: str
+    manifest: ReleaseManifest
+    approved_at: Timestamp | None
+    checks: list[ReleaseCheckView]
