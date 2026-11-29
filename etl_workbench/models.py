@@ -302,6 +302,14 @@ class PipelineStatus(StrEnum):
     FAILED = "failed"
 
 
+class PipelineStage(StrEnum):
+    RAW = "raw"
+    MAPPING = "mapping"
+    SPARK = "spark"
+    QUALITY = "quality"
+    PUBLICATION = "publication"
+
+
 class PipelineRun(Base):
     __tablename__ = "pipeline_runs"
 
@@ -324,6 +332,23 @@ class PipelineRun(Base):
     output_sha256: Mapped[str | None] = mapped_column(String(64))
     batch: Mapped["RawBatch"] = relationship()
     release: Mapped["Release"] = relationship()
+    flow_trace: Mapped["PipelineRunTrace | None"] = relationship()
+
+
+class PipelineRunTrace(Base):
+    __tablename__ = "pipeline_run_traces"
+    __table_args__ = (
+        CheckConstraint(
+            "(mapped_content IS NULL) = (mapped_sha256 IS NULL)", name="ck_trace_mapped_snapshot"
+        ),
+    )
+
+    run_id: Mapped[int] = mapped_column(ForeignKey("pipeline_runs.id"), primary_key=True)
+    mapped_content: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    mapped_sha256: Mapped[str | None] = mapped_column(String(64))
+    failed_stage: Mapped[PipelineStage | None] = mapped_column(
+        DatabaseEnum(PipelineStage, native_enum=False, create_constraint=True),
+    )
 
 
 class ReferenceVersion(Item, Base):

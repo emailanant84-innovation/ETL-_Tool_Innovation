@@ -14,7 +14,7 @@ from etl_workbench import verify_release
 from etl_workbench.database import build_engine, database_url
 from etl_workbench.git_source import GitSource, GitUnavailable, configured_git_source, sha256
 from etl_workbench.mapping_engine import parse_csv, prepare_input
-from etl_workbench.quality_engine import blocking_failures, evaluate_quality
+from etl_workbench.quality_engine import RuleResult, blocking_failures, evaluate_quality
 from etl_workbench.release_contract import fingerprint_rows
 from etl_workbench.schemas import ReleaseManifest, as_utc
 
@@ -139,6 +139,7 @@ def stage_run(
         status=m.PipelineStatus.RUNNING,
         started_at=started_at,
         detail="Running PySpark.",
+        flow_trace=m.PipelineRunTrace(),
     )
     db.add(run)
     return run, manifest
@@ -154,30 +155,41 @@ def execute_run(
 ) -> m.PipelineRun:
     started_at = as_utc(run.started_at)
     content, digest = run.batch.content, run.batch.sha256
+    trace = run.flow_trace
     # Release the database connection and transaction before waiting on Spark.
     db.commit()
 
+    stage = m.PipelineStage.RAW
+    mapped = candidate = interruption = None
     try:
         if sha256(content) != digest:
             raise verify_release.VerificationError("The raw batch fingerprint has changed.")
+        stage = m.PipelineStage.MAPPING
         source = prepare_input(content, manifest.mapping)
+        if manifest.mapping is not None:
+            mapped = source, sha256(source)
+        stage = m.PipelineStage.SPARK
         with verify_release.prepared_job(git, manifest, source) as directory:
             output = verify_release.container_rows(directory, manifest.image_id)
-        fingerprint = fingerprint_rows(output)
-        quality_results = evaluate_quality(output, manifest.quality_policy)
+        candidate = output, fingerprint_rows(output)
+        stage = m.PipelineStage.QUALITY
+        quality_results = record_quality(db, run.id, output, manifest)
+        stage = m.PipelineStage.PUBLICATION
         if datetime.now(UTC) >= started_at + RUN_WINDOW:
             raise verify_release.VerificationError("The run expired before publication.")
     except (GitUnavailable, OSError, ValueError, verify_release.VerificationError) as exc:
+        if trace is not None:
+            trace.failed_stage = stage
         run.status = m.PipelineStatus.FAILED
         run.detail = (
             "Could not prepare the batch files." if isinstance(exc, OSError) else str(exc)[:200]
         )
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as exc:
+        interruption = exc
+        if trace is not None:
+            trace.failed_stage = stage
         run.status = m.PipelineStatus.FAILED
         run.detail = "The operator interrupted the run."
-        run.finished_at = datetime.now(UTC)
-        db.commit()
-        raise
     else:
         blocks = blocking_failures(quality_results)
         if blocks:
@@ -186,31 +198,43 @@ def execute_run(
         else:
             run.status = m.PipelineStatus.SUCCEEDED
             run.detail = "Curated snapshot created."
-        db.add_all(
-            [
-                m.QualityResult(
-                    pipeline_run_id=run.id,
-                    rule_key=result.rule.key,
-                    rule_title=result.rule.title,
-                    severity=result.rule.severity,
-                    requirement_id=result.rule.requirement_id,
-                    violations=result.violations,
-                    sample_rows=result.sample_rows,
-                    detail=result.detail,
-                    finding_state=m.FindingState.OPEN if result.violations else None,
-                )
-                for result in quality_results
-            ]
-        )
-        run.output = output
-        run.output_rows = fingerprint.count
-        run.output_sha256 = fingerprint.sha256
 
+    if trace is not None and mapped is not None:
+        trace.mapped_content, trace.mapped_sha256 = mapped
+    if candidate is not None:
+        run.output, fingerprint = candidate
+        run.output_rows, run.output_sha256 = fingerprint.count, fingerprint.sha256
     run.finished_at = datetime.now(UTC)
+    if interruption is not None:
+        db.commit()
+        raise interruption
     if on_result is not None:
         on_result(run)
     db.commit()
     return run
+
+
+def record_quality(
+    db: Session, run_id: int, output: list[dict], manifest: ReleaseManifest
+) -> list[RuleResult]:
+    results = evaluate_quality(output, manifest.quality_policy)
+    db.add_all(
+        [
+            m.QualityResult(
+                pipeline_run_id=run_id,
+                rule_key=result.rule.key,
+                rule_title=result.rule.title,
+                severity=result.rule.severity,
+                requirement_id=result.rule.requirement_id,
+                violations=result.violations,
+                sample_rows=result.sample_rows,
+                detail=result.detail,
+                finding_state=m.FindingState.OPEN if result.violations else None,
+            )
+            for result in results
+        ]
+    )
+    return results
 
 
 def run_batch(db: Session, release: m.Release, batch: m.RawBatch, git: GitSource) -> m.PipelineRun:
