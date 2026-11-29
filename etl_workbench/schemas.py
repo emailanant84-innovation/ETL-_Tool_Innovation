@@ -53,17 +53,8 @@ class PlanUpdate(TaskUpdate):
     completion_note: PlanNote
 
 
-class ScriptCreate(Input):
-    title: Title
-    source: Annotated[str, StringConstraints(min_length=1, max_length=100_000)]
+class RequirementSelection(Input):
     requirement_ids: list[UUID] = Field(min_length=1, max_length=100)
-
-    @field_validator("source")
-    @classmethod
-    def require_content(cls, source: str) -> str:
-        if not source.strip():
-            raise ValueError("Enter the test script.")
-        return source
 
     @field_validator("requirement_ids")
     @classmethod
@@ -71,6 +62,18 @@ class ScriptCreate(Input):
         if len(ids) != len(set(ids)):
             raise ValueError("Select each requirement once.")
         return ids
+
+
+class ScriptCreate(RequirementSelection):
+    title: Title
+    source: Annotated[str, StringConstraints(min_length=1, max_length=100_000)]
+
+    @field_validator("source")
+    @classmethod
+    def require_content(cls, source: str) -> str:
+        if not source.strip():
+            raise ValueError("Enter the test script.")
+        return source
 
 
 class RunCreate(Input):

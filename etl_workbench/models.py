@@ -688,3 +688,46 @@ class SnapshotQueryRun(Item, Base):
     returned_rows: Mapped[int]
     truncated: Mapped[bool]
     executor: Mapped["OperatorAccount"] = relationship()
+
+
+class SqlValidationCheck(Item, Base):
+    __tablename__ = "sql_validation_checks"
+
+    task_id: Mapped[UUID] = mapped_column(ForeignKey("validation_tasks.id"), index=True)
+    query_id: Mapped[UUID] = mapped_column(ForeignKey("saved_snapshot_queries.id"))
+    query_revision: Mapped[int]
+    name: Mapped[str] = mapped_column(String(100))
+    sql: Mapped[str] = mapped_column(Text)
+    expected_count: Mapped[int] = mapped_column(BigInteger)
+    created_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    links: Mapped[list["SqlValidationRequirement"]] = relationship(
+        order_by="SqlValidationRequirement.requirement_id",
+    )
+
+
+class SqlValidationRequirement(Base):
+    __tablename__ = "sql_validation_requirements"
+
+    check_id: Mapped[UUID] = mapped_column(ForeignKey("sql_validation_checks.id"), primary_key=True)
+    requirement_id: Mapped[UUID] = mapped_column(ForeignKey("story_subtasks.id"), primary_key=True)
+
+
+class SqlValidationRun(Item, Base):
+    __tablename__ = "sql_validation_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "(batch_id IS NULL) <> (pipeline_run_id IS NULL)", name="ck_sql_validation_snapshot"
+        ),
+    )
+
+    check_id: Mapped[UUID] = mapped_column(ForeignKey("sql_validation_checks.id"), index=True)
+    batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("raw_batches.id"))
+    pipeline_run_id: Mapped[int | None] = mapped_column(ForeignKey("pipeline_runs.id"))
+    snapshot_sha256: Mapped[str] = mapped_column(String(64))
+    executed_by: Mapped[UUID] = mapped_column(ForeignKey("operator_accounts.id"))
+    outcome: Mapped[RunOutcome] = mapped_column(
+        DatabaseEnum(RunOutcome, native_enum=False, create_constraint=True)
+    )
+    observed_count: Mapped[int | None] = mapped_column(BigInteger)
+    detail: Mapped[str] = mapped_column(String(240))
+    executor: Mapped["OperatorAccount"] = relationship()

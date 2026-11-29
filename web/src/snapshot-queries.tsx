@@ -3,8 +3,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { RowsTable } from "./data-preview";
 import { api } from "./model";
 
-type Kind = "landed" | "curated";
-type SnapshotRef = { kind: "landed"; id: string } | { kind: "curated"; id: number };
+export type Kind = "landed" | "curated";
+export type SnapshotRef = { kind: "landed"; id: string } | { kind: "curated"; id: number };
 type Snapshot = {
   snapshot: SnapshotRef;
   title: string;
@@ -12,7 +12,7 @@ type Snapshot = {
   sha256: string;
   deployment_id: number | null;
 };
-type SnapshotPage = { items: Snapshot[]; next_offset: number | null };
+export type SnapshotPage = { items: Snapshot[]; next_offset: number | null };
 type Schema = Snapshot & { columns: { source: string; sql_name: string }[] };
 type Saved = { id: string; name: string; sql: string; revision: number; updated_by: string; updated_at: string };
 type Audit = {
@@ -25,14 +25,14 @@ type Audit = {
   returned_rows: number;
   truncated: boolean;
 };
-type Workspace = { saved: Saved[]; history: Audit[] };
+export type Workspace = { saved: Saved[]; history: Audit[] };
 type Result = { audit: Audit; columns: string[]; rows: unknown[][] };
 
 const DEFAULT_SQL = "SELECT *\nFROM snapshot\nLIMIT 50";
 const emptyPage: SnapshotPage = { items: [], next_offset: null };
 const emptyWorkspace: Workspace = { saved: [], history: [] };
 
-function snapshotLabel(ref: SnapshotRef) {
+export function snapshotLabel(ref: SnapshotRef) {
   return ref.kind === "curated" ? "Run #" + ref.id : "Landed batch " + ref.id.slice(0, 8);
 }
 
