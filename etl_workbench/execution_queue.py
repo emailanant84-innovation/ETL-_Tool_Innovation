@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session
 
 from etl_workbench import models as m
 from etl_workbench import pipeline, production, verify_release
+from etl_workbench.database import lock_scheduler
 from etl_workbench.git_source import GitSource
-from etl_workbench.scheduler import lock_scheduler
 from etl_workbench.schemas import as_utc
 
 ACTIVE = (m.ExecutionState.QUEUED, m.ExecutionState.RUNNING)

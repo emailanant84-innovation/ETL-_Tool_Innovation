@@ -29,25 +29,24 @@ def main():
         while True:
             try:
                 with Session(engine) as db:
-                    run_id = scheduler.dispatch_next(db, git) if prefer_schedule else None
+                    run_id = (
+                        scheduler.dispatch_next(db, git, production_only=production_only)
+                        if prefer_schedule
+                        else None
+                    )
                     request = (
                         execution_queue.process_next(db, git, production_only=production_only)
                         if run_id is None
                         else None
                     )
-                    if (
-                        request is None
-                        and run_id is None
-                        and not prefer_schedule
-                        and not production_only
-                    ):
-                        run_id = scheduler.dispatch_next(db, git)
+                    if request is None and run_id is None and not prefer_schedule:
+                        run_id = scheduler.dispatch_next(db, git, production_only=production_only)
                     if request is not None:
                         print(
                             f"Request {request.id} {request.state.value}: {request.detail}",
                             flush=True,
                         )
-                        prefer_schedule = not production_only
+                        prefer_schedule = True
                         failed = request.state != models.ExecutionState.SUCCEEDED
                     elif run_id is not None:
                         run = db.get(models.PipelineRun, run_id)

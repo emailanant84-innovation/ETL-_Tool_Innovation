@@ -7,7 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from etl_workbench import models as m
-from etl_workbench import pipeline, scheduler, verify_release
+from etl_workbench import pipeline, verify_release
+from etl_workbench.database import lock_scheduler
 from etl_workbench.git_source import GitSource
 from etl_workbench.review_git import DeliveryConflict, ReviewGit, production_tag, review_settings
 from etl_workbench.schemas import ReleaseManifest
@@ -67,7 +68,7 @@ def activate(
     if remote.ref("refs/tags/" + production_tag(release_id)) != tag_sha:
         raise DeliveryConflict("The production tag differs from the recorded promotion.")
 
-    scheduler.lock_scheduler(db)
+    lock_scheduler(db)
     manifest, promotion, review = verified_promotion(db, release)
     if promotion.tag_sha != tag_sha or review.remote_fingerprint != remote.fingerprint:
         raise DeliveryConflict("The promotion changed during deployment. Reload and try again.")

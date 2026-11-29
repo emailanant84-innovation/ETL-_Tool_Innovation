@@ -313,20 +313,27 @@ class SchedulerLock(Base):
 
 
 class ScheduleInputs:
-    release_id: Mapped[UUID] = mapped_column(ForeignKey("releases.id"))
     source_batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("raw_batches.id"))
     priority: Mapped[int]
     upstream_feature_ids: Mapped[list[str]] = mapped_column(JSON)
     freshness_minutes: Mapped[int]
 
 
-class PipelineSchedule(Item, ScheduleInputs, Base):
-    __tablename__ = "pipeline_schedules"
-
+class ScheduleSettings(ScheduleInputs):
     feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), unique=True)
     interval_minutes: Mapped[int]
     enabled: Mapped[bool]
     next_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PipelineSchedule(Item, ScheduleSettings, Base):
+    __tablename__ = "pipeline_schedules"
+
+    release_id: Mapped[UUID] = mapped_column(ForeignKey("releases.id"))
+
+
+class ProductionSchedule(Item, ScheduleSettings, Base):
+    __tablename__ = "production_schedules"
 
 
 class DispatchState(StrEnum):
@@ -336,10 +343,7 @@ class DispatchState(StrEnum):
     REJECTED = "rejected"
 
 
-class ScheduleDispatch(Item, ScheduleInputs, Base):
-    __tablename__ = "schedule_dispatches"
-
-    schedule_id: Mapped[UUID] = mapped_column(ForeignKey("pipeline_schedules.id"), index=True)
+class DispatchRecord(ScheduleInputs):
     automatic: Mapped[bool]
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     state: Mapped[DispatchState] = mapped_column(
@@ -348,7 +352,27 @@ class ScheduleDispatch(Item, ScheduleInputs, Base):
     detail: Mapped[str] = mapped_column(String(200))
     pipeline_run_id: Mapped[int | None] = mapped_column(ForeignKey("pipeline_runs.id"), unique=True)
     upstream_runs: Mapped[list[dict]] = mapped_column(JSON, default=list)
+
+
+class ScheduleDispatch(Item, DispatchRecord, Base):
+    __tablename__ = "schedule_dispatches"
+
+    schedule_id: Mapped[UUID] = mapped_column(ForeignKey("pipeline_schedules.id"), index=True)
+    release_id: Mapped[UUID] = mapped_column(ForeignKey("releases.id"))
     run: Mapped["PipelineRun | None"] = relationship()
+
+
+class ProductionScheduleDispatch(Item, DispatchRecord, Base):
+    __tablename__ = "production_schedule_dispatches"
+
+    schedule_id: Mapped[UUID] = mapped_column(ForeignKey("production_schedules.id"), index=True)
+    deployment_id: Mapped[int] = mapped_column(ForeignKey("production_deployments.id"), index=True)
+    deployment: Mapped["ProductionDeployment"] = relationship()
+    run: Mapped["PipelineRun | None"] = relationship()
+
+    @property
+    def release_id(self) -> UUID:
+        return self.deployment.release_id
 
 
 class LakehouseDataset(Item, Base):

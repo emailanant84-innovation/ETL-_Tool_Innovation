@@ -4,6 +4,7 @@ import { TablePreview } from "./data-preview";
 import { ExecutionRequestList, useExecutionRequests } from "./execution-queue";
 import { api } from "./model";
 import { PipelineRunList, type Batch, type PipelineRun } from "./pipeline";
+import { ScheduleWorkbench } from "./schedule";
 
 type Deployment = {
   id: number;
@@ -34,6 +35,7 @@ export function ProductionPipeline({ featureId, operator }: { featureId: string;
   const [historicalRun, setHistoricalRun] = useState<number | null>(null);
   const [revision, setRevision] = useState(0);
   const [deploying, setDeploying] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
   const [error, setError] = useState("");
   const queue = useExecutionRequests(featureId, "production");
   const endpoint = "/features/" + featureId + "/production";
@@ -119,6 +121,14 @@ export function ProductionPipeline({ featureId, operator }: { featureId: string;
               </div>
             ) : <p className="muted">Promote a release in Releases to activate it here.</p>)}
           </section>
+
+          <details className="panel manifest-detail" onToggle={(event) => setScheduleOpen(event.currentTarget.open)}>
+            <summary>Production schedule</summary>
+            {scheduleOpen && (
+              <ScheduleWorkbench featureId={featureId} editable={operator}
+                production={{ batches: data.batches, deployment: deployment ?? null }} />
+            )}
+          </details>
 
           <div className="pipeline-data">
             <section className="panel" aria-labelledby="production-source">

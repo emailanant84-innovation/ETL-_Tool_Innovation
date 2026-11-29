@@ -108,7 +108,7 @@ uv run --locked python -m etl_workbench.worker --profile production
 
 The **Production** view shows deployment history, production requests, run details, and output for the active deployment. Activate an earlier promoted release to roll back the selection, then queue a batch to publish output for that new deployment record. A worker rejects a request for a deployment that was replaced before the request started. A run already underway stays linked to its original deployment and remains available in run history after it finishes.
 
-The production worker handles manual production requests. Default workers continue to run fixture checks, development batches, and schedules. Development schedule dependencies use development publications. The profiles share landed batches, workspace access, quality evidence, and Iceberg storage. Quality findings and archived production outputs carry the deployment ID.
+The production worker handles manual batches and production schedules. Default workers continue to run fixture checks, development batches, and development schedules. The profiles share landed batches, workspace access, quality evidence, and Iceberg storage. Quality findings and archived production outputs carry the deployment ID.
 
 ## Run a development batch
 
@@ -129,7 +129,7 @@ This development pipeline stores whole-batch snapshots in the application databa
 
 Mapping and reference versions belong to a feature. Each mapping emits ordered CSV text fields for the job’s input schema. Refreshing a lookup requires a new mapping and release to apply it to runs. Selecting Raw CSV input sends the input directly to the job.
 
-## Schedule development pipelines
+## Schedule pipelines
 
 Open **Schedule** in a feature and choose a verified release, a fixed source batch or **Latest landed batch**, and an interval in minutes. The first automatic request becomes due one interval after enabling the schedule. Higher priority requests dispatch first among work that is ready.
 
@@ -138,6 +138,10 @@ Select upstream features and a maximum publication age to gate a request. The wo
 The same execution worker processes schedules. Use **Run Now** to initiate a run with the saved schedule settings, **Cancel Request** to cancel queued work, and **Refresh schedule** to see the result and the linked Pipeline run. Pausing cancels queued automatic requests.
 
 The development worker uses UTC intervals, coalesces overdue slots, and allows one outstanding scheduled or manual request per feature. A queued request keeps the release, batch selection policy, dependency rules, and priority it received when submitted. Configuration edits apply to later requests.
+
+In **Production**, expand **Production schedule** to set an interval, priority, source batch policy, and upstream dependencies. The production worker picks the active deployment when it queues each request. **Run Now** submits one request with the saved settings, even while the interval is paused. **Pause Schedule** cancels queued automatic requests, and **Cancel Request** cancels an individual queued request.
+
+Each production dependency requires a fresh successful output from the upstream feature's active deployment. The dispatch records the upstream run IDs and the deployment selected for its own run. A deployment change before launch fails the superseded request. Subsequent requests use the new deployment, and already-running jobs keep their original deployment and output history.
 
 ## Archive datasets in Iceberg
 
@@ -228,4 +232,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone adds production scheduling tied to active deployments.
+The next milestone adds a query workspace for landed and curated datasets.
