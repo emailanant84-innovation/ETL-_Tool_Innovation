@@ -410,6 +410,7 @@ class IngestionSource(Item, Base):
     feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), index=True)
     name: Mapped[str] = mapped_column(String(120))
     checkpoint: Mapped[int]
+    managed: Mapped["ManagedFeed | None"] = relationship()
 
 
 class SourceSchemaVersion(Item, Base):
@@ -456,3 +457,24 @@ class IngestionReceipt(Item, Base):
     staged_csv: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     schema_id: Mapped[UUID | None] = mapped_column(ForeignKey("source_schema_versions.id"))
     raw_batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("raw_batches.id"), index=True)
+    managed_delivery: Mapped["ManagedDelivery | None"] = relationship()
+
+
+class ManagedFeed(Base):
+    __tablename__ = "managed_feeds"
+
+    source_id: Mapped[UUID] = mapped_column(ForeignKey("ingestion_sources.id"), primary_key=True)
+    connection_key: Mapped[str] = mapped_column(String(48))
+    schema_name: Mapped[str] = mapped_column(String(63))
+    table_name: Mapped[str] = mapped_column(String(63))
+    key_column: Mapped[str] = mapped_column(String(160))
+
+
+class ManagedDelivery(Base):
+    __tablename__ = "managed_deliveries"
+
+    receipt_id: Mapped[UUID] = mapped_column(ForeignKey("ingestion_receipts.id"), primary_key=True)
+    payload_sha256: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict] = mapped_column(JSON, deferred=True)
+    upsert_count: Mapped[int]
+    delete_count: Mapped[int]

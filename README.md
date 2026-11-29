@@ -1,6 +1,6 @@
 # ETL Tool Innovation
 
-A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, a development batch pipeline, no-code field mappings, development scheduling, an Iceberg dataset archive, release-scoped data quality checks, and checkpointed CSV ingestion.
+A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, a development batch pipeline, no-code field mappings, development scheduling, an Iceberg dataset archive, release-scoped data quality checks, checkpointed CSV ingestion, and managed PostgreSQL extraction.
 
 ## Current workflow
 
@@ -126,6 +126,34 @@ curl --fail-with-body -H 'Content-Type: text/csv' --data-binary @examples/custom
 
 This slice supports numbered CSV files up to 1 MiB. Field changes are reviewed as CSV header changes. Each accepted delivery is available through the existing batch pipeline.
 
+## Extract keyed changes from PostgreSQL
+
+Create a **Managed PostgreSQL feed** in **Ingestion**. Choose a connection key, database schema, feed table, and row key column. The worker reads the DSN from `ETL_SOURCE_<CONNECTION_KEY>_DSN`. For example, use `ETL_SOURCE_CUSTOMERS_DSN` for connection key `CUSTOMERS`. Use a database account with read access to the feed.
+
+The producer supplies one JSON delivery per consecutive sequence starting at 1. The first delivery builds the initial keyed snapshot. For example, with key column `customer_id`:
+
+```sql
+CREATE TABLE public.customer_changes (
+    sequence integer PRIMARY KEY,
+    payload jsonb NOT NULL
+);
+
+INSERT INTO public.customer_changes VALUES
+(1, '{"columns":["customer_id","country"],"changes":[{"op":"upsert","key":"C-001","values":{"customer_id":"C-001","country":"GB"}}]}'),
+(2, '{"columns":["customer_id","country"],"changes":[{"op":"upsert","key":"C-001","values":{"customer_id":"C-001","country":"IN"}},{"op":"delete","key":"C-002"}]}');
+```
+
+Run the command displayed for the source, or add `--watch` to poll continuously using the same application database:
+
+```sh
+SOURCE_ID=replace-with-source-id
+uv run --locked python -m etl_workbench.extract_source "$SOURCE_ID" --watch
+```
+
+Each upsert carries a full text row. The worker applies changes in delivery order, replaces rows with the same key, and treats deletes of absent keys as successful no-ops. It checks only the next sequence so a gap waits for the missing delivery. Every accepted delivery lands a complete CSV snapshot. The receipt preserves the source payload fingerprint and operation counts alongside the CSV fingerprint. Use **Source Changes** to review the saved delivery and **Open in Pipeline** to process that batch.
+
+Header changes use the existing review queue. Carried-forward rows retain common columns, use blank values for newly added columns, and drop removed columns in the candidate snapshot. Review approval advances the checkpoint. Rejected deliveries can be corrected at the same source position. Source JSON and each materialized CSV are limited to 1 MiB.
+
 ## Verify the application
 
 ```sh
@@ -142,4 +170,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone adds managed source extraction and row-level change application.
+The next milestone adds authenticated operator access and independent release approvals.

@@ -39,6 +39,20 @@ jobs:
 
   spark:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ETL_TEST_PG_SOURCE_DSN: postgresql://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -46,7 +60,8 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
-      - name: Run an incrementally landed batch on Spark
+      - run: uv run --locked pytest tests/test_managed_ingestion.py
+      - name: Extract a PostgreSQL delivery and run it on Spark
         run: |
           docker pull spark:4.3.0-python3
           export ETL_TEST_SPARK_IMAGE_ID="$(docker image inspect --format '{{.Id}}' spark:4.3.0-python3)"
