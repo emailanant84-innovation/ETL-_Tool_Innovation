@@ -1,6 +1,6 @@
 # ETL Tool Innovation
 
-A self-hosted workbench for designing, validating, and operating ETL pipelines. The first working increment covers requirements and validation tracking.
+A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, and repeatable verification of a PySpark release.
 
 ## Current workflow
 
@@ -10,7 +10,7 @@ A self-hosted workbench for designing, validating, and operating ETL pipelines. 
 4. Add Python or PySpark test scripts in Script Execution. Each script must link to one or more technical requirements from the same feature. The requirement view shows its associated scripts.
 5. Record outcomes for scripts executed separately and review them in Run History. Create and track discrepancies under Script Findings.
 
-The development UI is intended for a single local operator using test data. Status updates are manual. Shared environments will require authentication, role-based approval, and an audited, isolated execution service.
+The development UI is intended for a single local operator using test data. Status updates, script evidence, and approval for local verification are recorded manually. Shared environments will require authentication, role-based approval, and a dedicated execution service.
 
 ## Run locally
 
@@ -28,7 +28,26 @@ Open [the workbench](http://127.0.0.1:8765/) or [the OpenAPI documentation](http
 
 SQLite is the local default. To use PostgreSQL, set `DATABASE_URL` to a `postgresql+psycopg://` connection string before running migrations and starting the API. Supply the connection string through the environment.
 
-## Verify
+## Verify a PySpark release
+
+The application reads committed files from its own Git checkout by default. Set `ETL_GIT_REPOSITORY` for both the API and the verifier to use a different local checkout or mirror.
+
+1. On a technical requirement, use **Link Git Code** to record a full commit SHA, a file path, and a line range. Open the link to inspect the exact committed lines.
+2. In **Releases**, create a candidate with a version, PySpark job, CSV input, expected JSONL output, and a local Spark image ID. The manifest captures the commit, file digests, verifier fingerprint, and requirement links at that commit. Review the manifest and select **Approve for Verification**.
+3. From the same project directory and database configuration, run the verifier with that release ID. Use **Refresh verification history** to see the saved result.
+
+For the synthetic example, use the three paths in `examples/` and the output of `git rev-parse HEAD` after checking out a commit containing those files. The verifier requires a Linux Docker host and a Spark image with Python and `spark-submit`.
+
+```sh
+docker pull spark:4.3.0-python3
+docker image inspect --format '{{.Id}}' spark:4.3.0-python3
+RELEASE_ID=replace-with-approved-release-id
+uv run --locked python -m etl_workbench.verify_release "$RELEASE_ID"
+```
+
+A verification job defines `transform(spark, source_path)` and returns a Spark DataFrame. The verifier launches the approved single-file job with its CSV input, no network, read-only mounts, and bounded resources. It compares the returned JSON rows to the approved expected fixture, ignoring row order and retaining duplicate counts. Verification files are limited to 1 MiB each and fixture output to 10,000 rows. Use reviewed code and synthetic fixtures in this local workflow.
+
+## Verify the application
 
 ```sh
 uv run --locked ruff check .
@@ -44,4 +63,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next end-to-end milestone is to link requirements to immutable Git commit and line references, introduce versioned release records, and validate an approved PySpark job against a file-based data source. Later milestones add governed previews, mappings, reference data, orchestration, and lakehouse integration.
+The next milestone is to take the verified job through an isolated development data pipeline with controlled ingestion, raw and curated views, and run-level provenance. Later milestones add governed mapping previews, reference data, orchestration, and lakehouse integration.

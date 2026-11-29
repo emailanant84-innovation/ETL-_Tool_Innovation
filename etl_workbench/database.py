@@ -1,11 +1,15 @@
 import os
 from collections.abc import Iterator
+from typing import Annotated
+from uuid import UUID
 
-from fastapi import Request
+from fastapi import Depends, HTTPException, Request
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
+
+from etl_workbench.models import Base
 
 
 def database_url() -> str:
@@ -27,3 +31,13 @@ def build_engine(url: str) -> Engine:
 def get_session(request: Request) -> Iterator[Session]:
     with Session(request.app.state.engine) as session:
         yield session
+
+
+Db = Annotated[Session, Depends(get_session)]
+
+
+def require[T: Base](db: Session, model: type[T], item_id: UUID) -> T:
+    item = db.get(model, item_id)
+    if item is None:
+        raise HTTPException(404, "Work item not found.")
+    return item

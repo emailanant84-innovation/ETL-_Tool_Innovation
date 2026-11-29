@@ -39,7 +39,16 @@ type Outcome = keyof typeof outcomes;
 
 type Item = { id: string; title: string; description: string };
 export type WorkItem = Item & { status: WorkState };
-export type Subtask = WorkItem & { kind: SubtaskKind };
+export type CodeLink = {
+  id: string;
+  requirement_id: string;
+  commit_sha: string;
+  path: string;
+  start_line: number;
+  end_line: number;
+  blob_sha256: string;
+};
+export type Subtask = WorkItem & { kind: SubtaskKind; code_links: CodeLink[] };
 export type Story = WorkItem & { subtasks: Subtask[] };
 export type ValidationTask = {
   id: string;

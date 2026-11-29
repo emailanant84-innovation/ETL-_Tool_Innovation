@@ -3,8 +3,9 @@ import { useEffect, useRef, type FormEvent } from "react";
 import { outcomes, subtaskKinds, type Requirement } from "./model";
 
 export type FormSpec =
-  | { type: "feature" | "story" | "script" | "finding" }
+  | { type: "feature" | "story" | "script" | "finding" | "release" }
   | { type: "subtask"; storyId: string }
+  | { type: "code-link"; requirementId: string }
   | { type: "run"; scriptId: string; scriptTitle: string };
 
 const titles = {
@@ -14,6 +15,8 @@ const titles = {
   script: "Add Test Script",
   finding: "Add Finding",
   run: "Record Script Run",
+  "code-link": "Link Git Code",
+  release: "New Release Candidate",
 };
 
 export function WorkForm({
@@ -60,7 +63,40 @@ export function WorkForm({
         </button>
       </div>
       <form className="dialog-form" onSubmit={onSubmit}>
-        {spec.type === "run" ? (
+        {spec.type === "code-link" ? (
+          <>
+            <GitCommitInput />
+            <label>File path in Git<input name="path" required maxLength={512} /></label>
+            <div className="form-grid">
+              <label>Start line<input name="start_line" type="number" required min={1} max={1000000} /></label>
+              <label>End line<input name="end_line" type="number" required min={1} max={1000000} /></label>
+            </div>
+          </>
+        ) : spec.type === "release" ? (
+          <>
+            <label>
+              Version
+              <input name="version" required maxLength={48} placeholder="0.2.0" autoFocus />
+            </label>
+            <GitCommitInput />
+            <label>
+              PySpark job path
+              <input name="job_path" required maxLength={512} placeholder="examples/normalize_customers.py" />
+            </label>
+            <label>
+              CSV input path
+              <input name="input_path" required maxLength={512} placeholder="examples/customers.csv" />
+            </label>
+            <label>
+              Expected JSONL output path
+              <input name="expected_path" required maxLength={512} placeholder="examples/customers.expected.jsonl" />
+            </label>
+            <label>
+              Local Spark image ID
+              <input name="image_id" required pattern="sha256:[a-f0-9]{64}" placeholder="sha256:…" />
+            </label>
+          </>
+        ) : spec.type === "run" ? (
           <>
             <p className="muted">{spec.scriptTitle}</p>
             <label>
@@ -127,5 +163,15 @@ export function WorkForm({
         </div>
       </form>
     </dialog>
+  );
+}
+
+
+function GitCommitInput() {
+  return (
+    <label>
+      Git commit SHA
+      <input name="commit_sha" required pattern="[a-f0-9]{40}|[a-f0-9]{64}" autoComplete="off" />
+    </label>
   );
 }
