@@ -1,6 +1,6 @@
 # ETL Tool Innovation
 
-A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, a development batch pipeline, no-code field mappings, development scheduling, an Iceberg dataset archive, and release-scoped data quality checks.
+A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, a development batch pipeline, no-code field mappings, development scheduling, an Iceberg dataset archive, release-scoped data quality checks, and checkpointed CSV ingestion.
 
 ## Current workflow
 
@@ -107,6 +107,25 @@ Tables use a stable record envelope so CSV header changes retain their history. 
 
 Required checks flag missing, null, and whitespace-only values. Unique checks ignore nulls and flag repetitions beyond the first occurrence. Allowed-text checks use exact, case-sensitive comparisons. The Lakehouse sync archives successful curated runs. Evidence for a blocked candidate is served from the application database.
 
+## Ingest ordered CSV deliveries
+
+Open **Ingestion** in a feature and create a source. Its starting checkpoint is the last position already acknowledged by the sender. Submit the next numbered CSV and use **Open in Pipeline** to inspect or process an accepted batch.
+
+- The first accepted delivery establishes the header. Later deliveries compare the exact column names and order.
+- A changed header holds the file for review. Inspect the preview and the added, removed, or reordered fields. Approval records a schema version and lands the file. Rejection records the decision and leaves that position open for a corrected delivery.
+- Acceptance records the raw batch, receipt, and checkpoint in one application database transaction. Replaying identical bytes at the same position returns the original receipt. New positions can reuse an existing raw batch when their bytes match.
+- The checkpoint tracks file acceptance. Pipeline runs and Iceberg archiving have their own status and can operate on an accepted batch.
+
+The upload API uses the source ID shown in the Ingestion tab and accepts a `text/csv` request body.
+
+```sh
+SOURCE_ID=replace-with-source-id
+curl --fail-with-body -H 'Content-Type: text/csv' --data-binary @examples/customers.csv \
+  "http://127.0.0.1:8765/api/ingestion/sources/$SOURCE_ID/batches?sequence=1&filename=customers.csv"
+```
+
+This slice supports numbered CSV files up to 1 MiB. Field changes are reviewed as CSV header changes. Each accepted delivery is available through the existing batch pipeline.
+
 ## Verify the application
 
 ```sh
@@ -123,4 +142,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone adds incremental ingestion with source checkpoints and schema-change controls.
+The next milestone adds managed source extraction and row-level change application.

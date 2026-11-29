@@ -399,3 +399,60 @@ class QualityResult(Item, Base):
     note: Mapped[str] = mapped_column(Text, default="")
     revision: Mapped[int] = mapped_column(default=0)
     run: Mapped["PipelineRun"] = relationship()
+
+
+class IngestionSource(Item, Base):
+    __tablename__ = "ingestion_sources"
+    __table_args__ = (
+        UniqueConstraint("feature_id", "name", name="uq_feature_ingestion_source_name"),
+    )
+
+    feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    checkpoint: Mapped[int]
+
+
+class SourceSchemaVersion(Item, Base):
+    __tablename__ = "source_schema_versions"
+    __table_args__ = (
+        UniqueConstraint("source_id", "version", name="uq_ingestion_source_schema_version"),
+    )
+
+    source_id: Mapped[UUID] = mapped_column(ForeignKey("ingestion_sources.id"), index=True)
+    version: Mapped[int]
+    columns: Mapped[list[str]] = mapped_column(JSON)
+    schema_sha256: Mapped[str] = mapped_column(String(64))
+
+
+class IngestionState(StrEnum):
+    ACCEPTED = "accepted"
+    HELD = "held"
+    REJECTED = "rejected"
+
+
+class IngestionReceipt(Item, Base):
+    __tablename__ = "ingestion_receipts"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_id",
+            "sequence",
+            "sha256",
+            name="uq_ingestion_source_sequence_payload",
+        ),
+    )
+
+    source_id: Mapped[UUID] = mapped_column(ForeignKey("ingestion_sources.id"), index=True)
+    sequence: Mapped[int]
+    filename: Mapped[str] = mapped_column(String(200))
+    sha256: Mapped[str] = mapped_column(String(64))
+    columns: Mapped[list[str]] = mapped_column(JSON)
+    row_count: Mapped[int]
+    state: Mapped[IngestionState] = mapped_column(
+        DatabaseEnum(IngestionState, native_enum=False, create_constraint=True),
+    )
+    drift: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    review_note: Mapped[str] = mapped_column(Text, default="")
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    staged_csv: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    schema_id: Mapped[UUID | None] = mapped_column(ForeignKey("source_schema_versions.id"))
+    raw_batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("raw_batches.id"), index=True)

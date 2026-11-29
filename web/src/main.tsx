@@ -2,6 +2,7 @@ import "@fontsource-variable/inter";
 import {
   ArrowUpRight,
   CalendarClock,
+  FileInput,
   ShieldCheck,
   Database,
   ClipboardCheck,
@@ -20,6 +21,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { CodeLinkPreview } from "./code-link";
 import { WorkForm, type FormSpec } from "./forms";
+import { IngestionWorkbench } from "./ingestion";
 import { LakehouseWorkbench } from "./lakehouse";
 import { MappingWorkbench } from "./mappings";
 import { QualityWorkbench } from "./quality";
@@ -47,6 +49,7 @@ const tabs = [
   { id: "validation", label: "Validation Epic", icon: ClipboardCheck },
   { id: "runs", label: "Run History", icon: History },
   { id: "releases", label: "Releases", icon: PackageCheck },
+  { id: "ingestion", label: "Ingestion", icon: FileInput },
   { id: "pipeline", label: "Pipeline", icon: Workflow },
   { id: "schedule", label: "Schedule", icon: CalendarClock },
   { id: "lakehouse", label: "Lakehouse", icon: Database },
@@ -125,6 +128,7 @@ function App() {
   const [ready, setReady] = useState(false);
   const [highlight, setHighlight] = useState("");
   const [lakehouseDataset, setLakehouseDataset] = useState("");
+  const [pipelineBatch, setPipelineBatch] = useState("");
   const [releaseRevision, setReleaseRevision] = useState(0);
 
   useEffect(() => {
@@ -335,7 +339,7 @@ function App() {
               <nav className="tabbar" aria-label="Feature views">
                 {tabs.map(({ id, label, icon: Icon }) => (
                   <button key={id} aria-current={tab === id ? "page" : undefined}
-                    onClick={() => { setTab(id); setHighlight(""); setLakehouseDataset(""); }}>
+                    onClick={() => { setTab(id); setHighlight(""); setLakehouseDataset(""); setPipelineBatch(""); }}>
                     <Icon size={16} /> {label}
                   </button>
                 ))}
@@ -481,7 +485,11 @@ function App() {
                   openDataset={(id) => { setLakehouseDataset(id); setTab("lakehouse"); }}
                   openRequirement={(id) => { setHighlight(id); setTab("delivery"); }} />
               )}
-              {tab === "pipeline" && <DevelopmentPipeline key={shown.id} featureId={shown.id} />}
+              {tab === "ingestion" && (
+                <IngestionWorkbench key={shown.id} featureId={shown.id}
+                  openBatch={(id) => { setPipelineBatch(id); setTab("pipeline"); }} />
+              )}
+              {tab === "pipeline" && <DevelopmentPipeline key={shown.id} featureId={shown.id} initialBatchId={pipelineBatch} />}
               {tab === "runs" && (
                 <section aria-labelledby="runs-title">
                   <div className="section-heading"><h2 id="runs-title">Script runs</h2></div>

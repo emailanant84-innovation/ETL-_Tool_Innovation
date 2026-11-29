@@ -20,9 +20,7 @@ from etl_workbench.schemas import ReleaseManifest, as_utc
 RUN_WINDOW = timedelta(seconds=verify_release.TIMEOUT_SECONDS + 45)
 
 
-def land_batch(
-    db: Session, feature_id: UUID, filename: str, content: bytes
-) -> tuple[m.RawBatch, bool]:
+def prepare_raw_batch(feature_id: UUID, filename: str, content: bytes) -> m.RawBatch:
     if (
         not filename.lower().endswith(".csv")
         or "/" in filename
@@ -30,33 +28,45 @@ def land_batch(
         or not filename.isprintable()
     ):
         raise ValueError("Supply a CSV filename without directory components.")
-    digest = sha256(content)
-    identity = select(m.RawBatch).where(
-        m.RawBatch.feature_id == feature_id,
-        m.RawBatch.sha256 == digest,
-    )
-    if existing := db.scalar(identity):
-        return existing, False
-
     columns, rows = parse_csv(content)
-    batch = m.RawBatch(
+    return m.RawBatch(
         feature_id=feature_id,
         filename=filename,
-        sha256=digest,
+        sha256=sha256(content),
         content=content,
         row_count=len(rows),
         columns=columns,
         created_at=datetime.now(UTC),
     )
-    db.add(batch)
+
+
+def stage_raw_batch(db: Session, batch: m.RawBatch) -> tuple[m.RawBatch, bool]:
+    identity = select(m.RawBatch).where(
+        m.RawBatch.feature_id == batch.feature_id,
+        m.RawBatch.sha256 == batch.sha256,
+    )
+    if existing := db.scalar(identity):
+        return existing, False
     try:
-        db.commit()
+        with db.begin_nested():
+            db.add(batch)
+            db.flush()
     except IntegrityError:
-        db.rollback()
         if existing := db.scalar(identity):
             return existing, False
         raise
     return batch, True
+
+
+def land_batch(
+    db: Session,
+    feature_id: UUID,
+    filename: str,
+    content: bytes,
+) -> tuple[m.RawBatch, bool]:
+    batch, created = stage_raw_batch(db, prepare_raw_batch(feature_id, filename, content))
+    db.commit()
+    return batch, created
 
 
 def passing_verification():
