@@ -84,10 +84,11 @@ export function requirementsOf(feature: Feature): Requirement[] {
 }
 
 export async function api<T>(path: string, method = "GET", payload?: object): Promise<T> {
+  const file = payload instanceof File;
   const response = await fetch("/api" + path, {
     method,
-    headers: payload ? { "Content-Type": "application/json" } : undefined,
-    body: payload ? JSON.stringify(payload) : undefined,
+    headers: payload ? { "Content-Type": file ? "text/csv" : "application/json" } : undefined,
+    body: file ? payload : payload ? JSON.stringify(payload) : undefined,
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);

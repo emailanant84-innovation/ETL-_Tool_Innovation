@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, DateTime, ForeignKey, LargeBinary, String, Text, UniqueConstraint, func
 from sqlalchemy import Enum as DatabaseEnum
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -225,3 +225,42 @@ class ReleaseCheck(Item, Base):
     detail: Mapped[str] = mapped_column(String(200))
     actual_rows: Mapped[int | None]
     actual_sha256: Mapped[str | None] = mapped_column(String(64))
+
+
+class RawBatch(Item, Base):
+    __tablename__ = "raw_batches"
+    __table_args__ = (UniqueConstraint("feature_id", "sha256", name="uq_feature_batch_sha256"),)
+
+    feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), index=True)
+    filename: Mapped[str] = mapped_column(String(200))
+    sha256: Mapped[str] = mapped_column(String(64))
+    content: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    row_count: Mapped[int]
+    columns: Mapped[list[str]] = mapped_column(JSON)
+
+
+class PipelineStatus(StrEnum):
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class PipelineRun(Base):
+    __tablename__ = "pipeline_runs"
+
+    # Monotonic attempt IDs order publications even if overlapping jobs finish out of order.
+    id: Mapped[int] = mapped_column(primary_key=True)
+    batch_id: Mapped[UUID] = mapped_column(ForeignKey("raw_batches.id"), index=True)
+    release_id: Mapped[UUID] = mapped_column(ForeignKey("releases.id"), index=True)
+    verification_id: Mapped[UUID] = mapped_column(ForeignKey("release_checks.id"))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[PipelineStatus] = mapped_column(
+        DatabaseEnum(PipelineStatus, native_enum=False, create_constraint=True),
+    )
+    detail: Mapped[str] = mapped_column(String(200))
+    output: Mapped[list[dict] | None] = mapped_column(JSON(none_as_null=True), deferred=True)
+    output_rows: Mapped[int | None]
+    output_sha256: Mapped[str | None] = mapped_column(String(64))
+    batch: Mapped["RawBatch"] = relationship()
+    release: Mapped["Release"] = relationship()

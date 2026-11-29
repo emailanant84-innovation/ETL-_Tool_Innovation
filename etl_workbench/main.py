@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 from etl_workbench import models as m
 from etl_workbench import schemas as s
 from etl_workbench.database import Db, build_engine, database_url, require
+from etl_workbench.pipeline_api import router as pipeline_router
 from etl_workbench.releases import router as releases_router
 
 router = APIRouter(prefix="/api")
@@ -241,6 +242,7 @@ def create_app(url: str | None = None, *, serve_web: bool = False) -> FastAPI:
     app = FastAPI(title="Enterprise ETL Workbench", version="0.1.0", lifespan=lifespan)
     app.include_router(router)
     app.include_router(releases_router)
+    app.include_router(pipeline_router)
     web_dist = Path(__file__).resolve().parents[1] / "web" / "dist"
     if serve_web and web_dist.is_dir():
         app.mount("/", StaticFiles(directory=web_dist, html=True), name="workbench")

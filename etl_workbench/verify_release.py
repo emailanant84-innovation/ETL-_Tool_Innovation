@@ -7,7 +7,8 @@ import selectors
 import subprocess
 import tempfile
 import time
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -63,7 +64,7 @@ def capture_output(command: list[str]) -> bytes:
     return bytes(output)
 
 
-def container_result(directory: Path, image_id: str) -> RowFingerprint:
+def container_rows(directory: Path, image_id: str) -> list[dict]:
     name = f"etl-verify-{uuid4().hex}"
     command = [
         "docker",
@@ -132,9 +133,15 @@ def container_result(directory: Path, image_id: str) -> RowFingerprint:
     if len(results) != 1:
         raise VerificationError("The PySpark job did not return exactly one verification result.")
     try:
-        return fingerprint_rows(json.loads(results[0]))
+        rows = json.loads(results[0])
+        fingerprint_rows(rows)
+        return rows
     except (UnicodeError, ValueError) as exc:
         raise VerificationError("The PySpark job returned invalid or oversized JSON rows.") from exc
+
+
+def container_result(directory: Path, image_id: str) -> RowFingerprint:
+    return fingerprint_rows(container_rows(directory, image_id))
 
 
 def verified_blob(git: GitSource, commit: str, file: ManifestFile) -> bytes:
@@ -144,7 +151,7 @@ def verified_blob(git: GitSource, commit: str, file: ManifestFile) -> bytes:
     return data
 
 
-def verify(db: Session, release: m.Release, git: GitSource) -> m.ReleaseCheck:
+def approved_manifest(release: m.Release) -> ReleaseManifest:
     if release.approved_at is None:
         raise VerificationError("Approve the release before running verification.")
     if sha256(canonical_json(release.manifest)) != release.manifest_sha256:
@@ -153,29 +160,40 @@ def verify(db: Session, release: m.Release, git: GitSource) -> m.ReleaseCheck:
     if manifest.feature_id != release.feature_id or manifest.version != release.version:
         raise VerificationError("The release identity does not match its manifest.")
 
+    return manifest
+
+
+@contextmanager
+def prepared_job(git: GitSource, manifest: ReleaseManifest, source: bytes) -> Iterator[Path]:
+    job = verified_blob(git, manifest.commit_sha, manifest.job)
+    harness = HARNESS.read_bytes()
+    if sha256(harness) != manifest.harness_sha256:
+        raise VerificationError("Use the verifier version recorded by the release.")
+
+    with tempfile.TemporaryDirectory(prefix="etl-verification-", dir="/tmp") as work_dir:
+        directory = Path(work_dir)
+        directory.chmod(0o755)
+        for filename, data in (
+            ("harness.py", harness),
+            ("approved_job.py", job),
+            ("source.csv", source),
+        ):
+            path = directory / filename
+            path.write_bytes(data)
+            path.chmod(0o644)
+        yield directory
+
+
+def verify(db: Session, release: m.Release, git: GitSource) -> m.ReleaseCheck:
+    manifest = approved_manifest(release)
     actual = None
     try:
-        job = verified_blob(git, manifest.commit_sha, manifest.job)
         source = verified_blob(git, manifest.commit_sha, manifest.input_file)
         expected_file = verified_blob(git, manifest.commit_sha, manifest.expected_file)
         expected = fingerprint_fixture(expected_file)
         if expected != RowFingerprint(manifest.expected_rows, manifest.expected_rows_sha256):
             raise VerificationError("The expected fixture does not match its recorded output.")
-        harness = HARNESS.read_bytes()
-        if sha256(harness) != manifest.harness_sha256:
-            raise VerificationError("Use the verifier version recorded by the release.")
-
-        with tempfile.TemporaryDirectory(prefix="etl-verification-", dir="/tmp") as work_dir:
-            directory = Path(work_dir)
-            directory.chmod(0o755)
-            for filename, data in (
-                ("harness.py", harness),
-                ("approved_job.py", job),
-                ("source.csv", source),
-            ):
-                path = directory / filename
-                path.write_bytes(data)
-                path.chmod(0o644)
+        with prepared_job(git, manifest, source) as directory:
             actual = container_result(directory, manifest.image_id)
 
         if actual == expected:

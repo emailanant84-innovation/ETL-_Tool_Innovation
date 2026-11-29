@@ -16,6 +16,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { CodeLinkPreview } from "./code-link";
 import { WorkForm, type FormSpec } from "./forms";
+import { DevelopmentPipeline } from "./pipeline";
 import { ReleasePanel } from "./releases";
 import {
   api,
@@ -38,6 +39,7 @@ const tabs = [
   { id: "validation", label: "Validation Epic", icon: ClipboardCheck },
   { id: "runs", label: "Run History", icon: History },
   { id: "releases", label: "Releases", icon: PackageCheck },
+  { id: "pipeline", label: "Pipeline", icon: Workflow },
 ] as const;
 type Tab = (typeof tabs)[number]["id"];
 
@@ -455,6 +457,7 @@ function App() {
                   createRelease={() => openForm({ type: "release" })}
                 />
               )}
+              {tab === "pipeline" && <DevelopmentPipeline key={shown.id} featureId={shown.id} />}
               {tab === "runs" && (
                 <section aria-labelledby="runs-title">
                   <div className="section-heading"><h2 id="runs-title">Script runs</h2></div>

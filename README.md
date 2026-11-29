@@ -1,6 +1,6 @@
 # ETL Tool Innovation
 
-A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, and repeatable verification of a PySpark release.
+A self-hosted workbench for designing, validating, and operating ETL pipelines. The workbench supports requirements and validation tracking, Git traceability, repeatable verification of a PySpark release, and a development batch pipeline.
 
 ## Current workflow
 
@@ -47,6 +47,16 @@ uv run --locked python -m etl_workbench.verify_release "$RELEASE_ID"
 
 A verification job defines `transform(spark, source_path)` and returns a Spark DataFrame. The verifier launches the approved single-file job with its CSV input, no network, read-only mounts, and bounded resources. It compares the returned JSON rows to the approved expected fixture, ignoring row order and retaining duplicate counts. Verification files are limited to 1 MiB each and fixture output to 10,000 rows. Use reviewed code and synthetic fixtures in this local workflow.
 
+## Run a development batch
+
+1. Open a feature’s **Pipeline** tab and land a UTF-8 CSV file such as `examples/customers.csv`. The **Raw data** panel previews the landed snapshot. Uploading the same bytes to the same feature reuses that batch.
+2. Select a raw batch and a release that passed fixture verification. Run the displayed command from the local workbench checkout using the same database and Git repository configuration as the API.
+3. Use **Refresh pipeline** to see the attempt status and the **Curated data** view. Run details show the raw fingerprint, release manifest, Git commit, runtime image, qualifying verification, and output fingerprint. You can reopen any successful run’s output.
+
+The newest successful attempt in launch order is the current publication. A failed or interrupted attempt leaves the prior publication visible. Each retry has a separate run record and uses the same immutable raw batch if selected again.
+
+This development pipeline stores whole-batch snapshots in the application database and launches jobs from a trusted operator shell. CSV input is limited to 1 MiB, the isolated job is limited to 10,000 output rows, and the browser previews up to 100 rows and 50 columns. Use synthetic data for local development.
+
 ## Verify the application
 
 ```sh
@@ -63,4 +73,4 @@ npm --prefix web run build
 - `web/` contains the React/TypeScript workspace.
 - `tests/` exercises the API against a freshly migrated database.
 
-The next milestone is to take the verified job through an isolated development data pipeline with controlled ingestion, raw and curated views, and run-level provenance. Later milestones add governed mapping previews, reference data, orchestration, and lakehouse integration.
+The next milestone adds no-code field mappings and versioned reference lookups with previews on the development pipeline. Later milestones add orchestration and lakehouse integration.

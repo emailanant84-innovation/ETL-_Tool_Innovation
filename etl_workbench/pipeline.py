@@ -1,0 +1,183 @@
+"""Run an approved and verified PySpark release against a landed development batch."""
+
+import argparse
+import csv
+from datetime import UTC, datetime, timedelta
+from io import StringIO
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from etl_workbench import models as m
+from etl_workbench import verify_release
+from etl_workbench.database import build_engine, database_url
+from etl_workbench.git_source import GitSource, GitUnavailable, configured_git_source, sha256
+from etl_workbench.release_contract import fingerprint_rows
+from etl_workbench.schemas import as_utc
+
+MAX_CSV_BYTES = 1_048_576
+RUN_WINDOW = timedelta(seconds=verify_release.TIMEOUT_SECONDS + 45)
+
+
+def parse_csv(content: bytes) -> tuple[list[str], list[list[str]]]:
+    if not content or len(content) > MAX_CSV_BYTES:
+        raise ValueError("Choose a nonempty CSV file of 1 MiB or less.")
+    try:
+        text = content.decode("utf-8-sig")
+        if "\0" in text:
+            raise ValueError("CSV files must contain UTF-8 text.")
+        reader = csv.reader(StringIO(text, newline=""), strict=True)
+        columns = next((row for row in reader if row), [])
+        if (
+            not columns
+            or any(not column.strip() for column in columns)
+            or len(columns) != len(set(columns))
+        ):
+            raise ValueError("The CSV header must contain distinct, nonempty column names.")
+        rows = [row for row in reader if row]
+    except (UnicodeError, csv.Error) as exc:
+        raise ValueError("The input must be a well-formed UTF-8 CSV file.") from exc
+    if any(len(row) != len(columns) for row in rows):
+        raise ValueError("Every CSV record must have the same number of fields as the header.")
+    return columns, rows
+
+
+def land_batch(
+    db: Session, feature_id: UUID, filename: str, content: bytes
+) -> tuple[m.RawBatch, bool]:
+    if (
+        not filename.lower().endswith(".csv")
+        or "/" in filename
+        or "\\" in filename
+        or not filename.isprintable()
+    ):
+        raise ValueError("Supply a CSV filename without directory components.")
+    digest = sha256(content)
+    identity = select(m.RawBatch).where(
+        m.RawBatch.feature_id == feature_id,
+        m.RawBatch.sha256 == digest,
+    )
+    if existing := db.scalar(identity):
+        return existing, False
+
+    columns, rows = parse_csv(content)
+    batch = m.RawBatch(
+        feature_id=feature_id,
+        filename=filename,
+        sha256=digest,
+        content=content,
+        row_count=len(rows),
+        columns=columns,
+    )
+    db.add(batch)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if existing := db.scalar(identity):
+            return existing, False
+        raise
+    return batch, True
+
+
+def passing_verification():
+    """Allow reuse only of checks that match the manifest's reviewed output."""
+    return (
+        select(m.ReleaseCheck.id)
+        .where(
+            m.ReleaseCheck.release_id == m.Release.id,
+            m.ReleaseCheck.outcome == m.VerificationOutcome.PASSED,
+            m.ReleaseCheck.actual_rows == m.Release.manifest["expected_rows"].as_integer(),
+            m.ReleaseCheck.actual_sha256 == m.Release.manifest["expected_rows_sha256"].as_string(),
+        )
+        .order_by(m.ReleaseCheck.created_at.desc(), m.ReleaseCheck.id)
+    )
+
+
+def run_batch(db: Session, release: m.Release, batch: m.RawBatch, git: GitSource) -> m.PipelineRun:
+    if release.feature_id != batch.feature_id:
+        raise verify_release.VerificationError(
+            "Choose a batch that belongs to the release feature."
+        )
+    manifest = verify_release.approved_manifest(release)
+    verification_id = db.scalar(passing_verification().where(m.Release.id == release.id).limit(1))
+    if verification_id is None:
+        raise verify_release.VerificationError("The release needs passing fixture verification.")
+
+    content, digest = batch.content, batch.sha256
+    started_at = datetime.now(UTC)
+    run = m.PipelineRun(
+        batch_id=batch.id,
+        release_id=release.id,
+        verification_id=verification_id,
+        status=m.PipelineStatus.RUNNING,
+        started_at=started_at,
+        detail="Running PySpark.",
+    )
+    db.add(run)
+    db.commit()
+
+    try:
+        if sha256(content) != digest:
+            raise verify_release.VerificationError("The raw batch fingerprint has changed.")
+        with verify_release.prepared_job(git, manifest, content) as directory:
+            output = verify_release.container_rows(directory, manifest.image_id)
+        fingerprint = fingerprint_rows(output)
+        if datetime.now(UTC) >= started_at + RUN_WINDOW:
+            raise verify_release.VerificationError("The run expired before publication.")
+    except (GitUnavailable, OSError, ValueError, verify_release.VerificationError) as exc:
+        run.status = m.PipelineStatus.FAILED
+        run.detail = (
+            "Could not prepare the batch files." if isinstance(exc, OSError) else str(exc)[:200]
+        )
+    except KeyboardInterrupt:
+        run.status = m.PipelineStatus.FAILED
+        run.detail = "The operator interrupted the run."
+    else:
+        run.status = m.PipelineStatus.SUCCEEDED
+        run.detail = "Curated snapshot created."
+        run.output = output
+        run.output_rows = fingerprint.count
+        run.output_sha256 = fingerprint.sha256
+
+    run.finished_at = datetime.now(UTC)
+    db.commit()
+    return run
+
+
+def run_status(run: m.PipelineRun) -> str:
+    if (
+        run.status == m.PipelineStatus.RUNNING
+        and datetime.now(UTC) >= as_utc(run.started_at) + RUN_WINDOW
+    ):
+        return "interrupted"
+    return run.status.value
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("release_id", type=UUID)
+    parser.add_argument("batch_id", type=UUID)
+    args = parser.parse_args()
+
+    engine = build_engine(database_url())
+    try:
+        with Session(engine) as db:
+            release = db.get(m.Release, args.release_id)
+            batch = db.get(m.RawBatch, args.batch_id)
+            if release is None or batch is None:
+                parser.exit(2, "Release or raw batch not found.\n")
+            try:
+                run = run_batch(db, release, batch, configured_git_source())
+            except verify_release.VerificationError as exc:
+                parser.exit(2, f"{exc}\n")
+            print(f"Run {run.id} {run.status.value}: {run.detail}")
+            return 0 if run.status == m.PipelineStatus.SUCCEEDED else 1
+    finally:
+        engine.dispose()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
