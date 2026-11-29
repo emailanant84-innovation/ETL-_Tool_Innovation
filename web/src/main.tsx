@@ -2,6 +2,7 @@ import "@fontsource-variable/inter";
 import {
   ArrowUpRight,
   CalendarClock,
+  Database,
   ClipboardCheck,
   Code2,
   GitPullRequest,
@@ -18,6 +19,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { CodeLinkPreview } from "./code-link";
 import { WorkForm, type FormSpec } from "./forms";
+import { LakehouseWorkbench } from "./lakehouse";
 import { MappingWorkbench } from "./mappings";
 import { DevelopmentPipeline } from "./pipeline";
 import { ScheduleWorkbench } from "./schedule";
@@ -45,6 +47,7 @@ const tabs = [
   { id: "releases", label: "Releases", icon: PackageCheck },
   { id: "pipeline", label: "Pipeline", icon: Workflow },
   { id: "schedule", label: "Schedule", icon: CalendarClock },
+  { id: "lakehouse", label: "Lakehouse", icon: Database },
   { id: "mappings", label: "Mappings", icon: ListFilter },
 ] as const;
 type Tab = (typeof tabs)[number]["id"];
@@ -464,6 +467,7 @@ function App() {
                 />
               )}
               {tab === "mappings" && <MappingWorkbench key={shown.id} featureId={shown.id} />}
+              {tab === "lakehouse" && <LakehouseWorkbench key={shown.id} featureId={shown.id} />}
               {tab === "schedule" && <ScheduleWorkbench key={shown.id} featureId={shown.id} />}
               {tab === "pipeline" && <DevelopmentPipeline key={shown.id} featureId={shown.id} />}
               {tab === "runs" && (

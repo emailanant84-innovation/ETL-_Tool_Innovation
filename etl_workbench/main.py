@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 from etl_workbench import models as m
 from etl_workbench import schemas as s
 from etl_workbench.database import Db, build_engine, database_url, require
+from etl_workbench.lakehouse_api import router as lakehouse_router
 from etl_workbench.mappings import router as mappings_router
 from etl_workbench.pipeline_api import router as pipeline_router
 from etl_workbench.releases import router as releases_router
@@ -246,6 +247,7 @@ def create_app(url: str | None = None, *, serve_web: bool = False) -> FastAPI:
     app.include_router(releases_router)
     app.include_router(pipeline_router)
     app.include_router(mappings_router)
+    app.include_router(lakehouse_router)
     app.include_router(schedule_router)
     web_dist = Path(__file__).resolve().parents[1] / "web" / "dist"
     if serve_web and web_dist.is_dir():

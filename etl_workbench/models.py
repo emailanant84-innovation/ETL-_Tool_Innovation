@@ -2,7 +2,17 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, DateTime, ForeignKey, LargeBinary, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    DateTime,
+    ForeignKey,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy import Enum as DatabaseEnum
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -333,3 +343,19 @@ class ScheduleDispatch(Item, ScheduleInputs, Base):
     pipeline_run_id: Mapped[int | None] = mapped_column(ForeignKey("pipeline_runs.id"), unique=True)
     upstream_runs: Mapped[list[dict]] = mapped_column(JSON, default=list)
     run: Mapped["PipelineRun | None"] = relationship()
+
+
+class LakehouseDataset(Item, Base):
+    __tablename__ = "lakehouse_datasets"
+
+    feature_id: Mapped[UUID] = mapped_column(ForeignKey("features.id"), index=True)
+    artifact_key: Mapped[str] = mapped_column(String(80), unique=True)
+    raw_batch_id: Mapped[UUID] = mapped_column(ForeignKey("raw_batches.id"), index=True)
+    pipeline_run_id: Mapped[int | None] = mapped_column(ForeignKey("pipeline_runs.id"), unique=True)
+    input_dataset_id: Mapped[UUID | None] = mapped_column(ForeignKey("lakehouse_datasets.id"))
+    warehouse_id: Mapped[str] = mapped_column(String(64))
+    table_name: Mapped[str] = mapped_column(String(128))
+    snapshot_id: Mapped[int] = mapped_column(BigInteger)
+    data_sha256: Mapped[str] = mapped_column(String(64))
+    row_count: Mapped[int]
+    columns: Mapped[list[str]] = mapped_column(JSON)
