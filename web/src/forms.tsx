@@ -4,7 +4,8 @@ import { ReleaseVersionSelect } from "./mapping-select";
 import { outcomes, subtaskKinds, type Requirement } from "./model";
 
 export type FormSpec =
-  | { type: "feature" | "story" | "script" | "finding" | "release" }
+  | { type: "feature" | "story" | "script" | "finding" }
+  | { type: "release"; commitSha?: string; jobPath?: string }
   | { type: "subtask"; storyId: string }
   | { type: "code-link"; requirementId: string }
   | { type: "run"; scriptId: string; scriptTitle: string };
@@ -81,12 +82,13 @@ export function WorkForm({
               Version
               <input name="version" required maxLength={48} placeholder="0.2.0" autoFocus />
             </label>
-            <GitCommitInput />
+            <GitCommitInput commit={spec.commitSha} />
             {featureId && <><ReleaseVersionSelect featureId={featureId} kind="mapping" />
               <ReleaseVersionSelect featureId={featureId} kind="quality" /></>}
             <label>
               PySpark job path
-              <input name="job_path" required maxLength={512} placeholder="examples/normalize_customers.py" />
+              <input name="job_path" required maxLength={512} placeholder="examples/normalize_customers.py"
+                defaultValue={spec.jobPath} readOnly={Boolean(spec.jobPath)} />
             </label>
             <label>
               CSV input path
@@ -172,11 +174,12 @@ export function WorkForm({
 }
 
 
-function GitCommitInput() {
+function GitCommitInput({ commit }: { commit?: string }) {
   return (
     <label>
       Git commit SHA
-      <input name="commit_sha" required pattern="[a-f0-9]{40}|[a-f0-9]{64}" autoComplete="off" />
+      <input name="commit_sha" required pattern="[a-f0-9]{40}|[a-f0-9]{64}" autoComplete="off"
+        defaultValue={commit} readOnly={Boolean(commit)} />
     </label>
   );
 }

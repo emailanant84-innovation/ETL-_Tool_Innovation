@@ -259,7 +259,7 @@ def test_approved_pyspark_release_matches_csv_fixture(
     postgres_feed,
 ):
     feature_id, _, _ = requirement
-    repo, sha = repository
+    _, sha = repository
     reference = create_reference_version(client, feature_id, "v1", "mx")
     mapping = create_country_mapping(client, feature_id, "v1", reference["id"])
     policy = create_quality_policy(
@@ -276,10 +276,28 @@ def test_approved_pyspark_release_matches_csv_fixture(
             },
         ],
     )
+    draft = create(
+        client,
+        f"/features/{feature_id}/code-drafts",
+        {
+            "title": "Approved PySpark job",
+            "job_path": JOB,
+            "base_commit": sha,
+        },
+    )
+    saved = create(
+        client,
+        f"/code-drafts/{draft['id']}/commits",
+        {
+            "expected_head": draft["head"],
+            "source": "# Verified pipeline draft\n" + draft["source"],
+            "message": "Record mapped customer transformation",
+        },
+    )
     candidate = create_candidate(
         client,
         feature_id,
-        sha,
+        saved["head"],
         mapping_id=mapping["id"],
         quality_policy_id=policy["id"],
     )
